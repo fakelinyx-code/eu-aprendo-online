@@ -2,6 +2,7 @@ import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 
 import { montarBusca } from "@/data/busca";
+import { emailEhAdmin } from "@/data/adminAuth";
 import { cn } from "@/lib/utils";
 import { usePortal } from "@/store/portal";
 
@@ -13,11 +14,12 @@ const chip =
 const chipAtivo = "border-primary bg-primary text-primary-foreground";
 
 export function SiteHeader() {
-  const { aluno, authUserId, cursos, matriculas, abrirLogin } = usePortal();
+  const { aluno, authUserId, authEmail, cursos, matriculas, abrirLogin } = usePortal();
   const { q, categoria, ordem } = useSearch({ strict: false });
   const navegar = useNavigate();
   const [texto, setTexto] = useState(q ?? "");
   const total = Object.keys(matriculas).length;
+  const isAdmin = Boolean(authUserId && emailEhAdmin(authEmail));
   const primeiroNome = authUserId ? aluno?.nome.split(" ")[0] : undefined;
   const categorias = useMemo(() => [...new Set(cursos.map((c) => c.categoria))].sort(), [cursos]);
 
@@ -79,10 +81,12 @@ export function SiteHeader() {
                 {total}
               </span>
             </Link>
-            <Link to="/admin" className={botao} activeProps={{ className: botaoAtivo }}>
-              <i className="fa-solid fa-gear" aria-hidden="true" />
-              <span className="max-sm:sr-only">Painel Admin</span>
-            </Link>
+            {isAdmin && (
+              <Link to="/admin" className={botao} activeProps={{ className: botaoAtivo }}>
+                <i className="fa-solid fa-gear" aria-hidden="true" />
+                <span className="max-sm:sr-only">Painel Admin</span>
+              </Link>
+            )}
             <button
               type="button"
               onClick={abrirLogin}

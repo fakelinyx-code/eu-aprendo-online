@@ -1,5 +1,5 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { CursoEditor, cursoVazio } from "@/components/CursoEditor";
@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { emailEhAdmin } from "@/data/adminAuth";
 import { deliverFile } from "@/data/download";
 import { gerarCodigoRecibo } from "@/data/recibo";
 import { formatarPreco } from "@/data/regras";
@@ -55,6 +56,8 @@ function PainelAdmin() {
   const {
     cursos,
     pronto,
+    authEmail,
+    authUserId,
     salvarCurso,
     excluirCurso,
     restaurarCatalogo,
@@ -62,6 +65,8 @@ function PainelAdmin() {
     importarBackup,
     buscarMatriculas,
   } = usePortal();
+  const navegar = useNavigate();
+  const autorizado = Boolean(authUserId && emailEhAdmin(authEmail));
   const [edicao, setEdicao] = useState<{ curso: Curso; novo: boolean } | null>(null);
   const [confirmacao, setConfirmacao] = useState<Confirmacao | null>(null);
   const [termoMatricula, setTermoMatricula] = useState("");
@@ -70,6 +75,12 @@ function PainelAdmin() {
   );
   const [buscandoMatriculas, setBuscandoMatriculas] = useState(false);
   const arquivo = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (pronto && !autorizado) {
+      void navegar({ to: "/", replace: true });
+    }
+  }, [autorizado, navegar, pronto]);
 
   function exportar() {
     const blob = new Blob([exportarBackup()], { type: "application/json" });
@@ -105,6 +116,8 @@ function PainelAdmin() {
       setBuscandoMatriculas(false);
     }
   }
+
+  if (!pronto || !autorizado) return null;
 
   if (edicao) {
     return (

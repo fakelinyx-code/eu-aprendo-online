@@ -13,7 +13,7 @@ import type { User } from "@supabase/supabase-js";
 import { VERSAO_DOS_DADOS, atualizarDados, validarDados } from "@/data/backup";
 import { catalogoInicial } from "@/data/catalogo";
 import { aprovado } from "@/data/regras";
-import { gerarCodigoRecibo, type MatriculaPagamento } from "@/data/recibo";
+import type { MatriculaPagamento } from "@/data/recibo";
 import type { Aluno, Curso, DadosPortal, Matricula } from "@/data/types";
 import { getSupabaseClient } from "@/lib/supabaseClient";
 
@@ -273,37 +273,37 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     const consulta = termo.trim();
     if (!consulta) return [];
 
-    const codigo = /^EAO-(.+)-([A-Z0-9]{4})$/i.exec(consulta);
-    const pagamentoId = codigo?.[1] ?? consulta;
     const supabase = getSupabaseClient();
-    const [porPagamento, porEmail] = await Promise.all([
-      supabase
-        .from("matriculas")
-        .select("id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at")
-        .eq("mp_payment_id", pagamentoId),
-      supabase
-        .from("matriculas")
-        .select("id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at")
-        .ilike("user_email", `%${consulta}%`),
-    ]);
+    const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError) throw sessionError;
+    const accessToken = sessionData.session?.access_token;
+    if (!accessToken) throw new Error("É necessário entrar para consultar matrículas.");
 
-    if (porPagamento.error) throw porPagamento.error;
-    if (porEmail.error) throw porEmail.error;
-
-    const encontrados = [
-      ...validarMatriculas(porPagamento.data),
-      ...validarMatriculas(porEmail.data),
-    ];
-    const unicos = new Map(encontrados.map((matricula) => [matricula.id, matricula]));
-
-    return [...unicos.values()].filter((matricula) => {
-      if (!codigo) return true;
-      return (
-        matricula.mp_payment_id !== null &&
-        gerarCodigoRecibo(matricula.mp_payment_id, matricula.id).toUpperCase() ===
-          consulta.toUpperCase()
-      );
+    const response = await fetch(`/api/admin/matriculas?busca=${encodeURIComponent(consulta)}`, {
+      headers: { authorization: `Bearer ${accessToken}` },
     });
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      throw new Error("Resposta inválida ao consultar as matrículas.");
+    }
+
+    if (!response.ok) {
+      const message =
+        typeof body === "object" &&
+        body !== null &&
+        "error" in body &&
+        typeof body.error === "string"
+          ? body.error
+          : `Falha ao consultar as matrículas (HTTP ${response.status}).`;
+      throw new Error(message);
+    }
+    if (typeof body !== "object" || body === null || !("matriculas" in body)) {
+      throw new Error("Resposta inválida ao consultar as matrículas.");
+    }
+
+    return validarMatriculas(body.matriculas);
   }, []);
 
   useEffect(() => {

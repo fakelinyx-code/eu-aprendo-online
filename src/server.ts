@@ -2,6 +2,7 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
+import { handleAdminApi } from "./lib/adminApi.server";
 import { handlePaymentApi } from "./lib/paymentApi.server";
 
 type ServerEntry = {
@@ -51,6 +52,9 @@ function isH3SwallowedErrorBody(body: string): boolean {
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
+      const adminResponse = await handleAdminApi(request, env);
+      if (adminResponse) return adminResponse;
+
       const paymentResponse = await handlePaymentApi(request, env);
       if (paymentResponse) return paymentResponse;
 
