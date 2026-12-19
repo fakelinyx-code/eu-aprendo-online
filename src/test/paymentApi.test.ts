@@ -14,20 +14,52 @@ import { createSupabaseAdmin } from "@/lib/supabaseAdmin";
 import { handlePaymentApi } from "@/lib/paymentApi.server";
 
 function criarAdminFake() {
+  let updateStarted = false;
+  let updateReturned = false;
+  let updateValues: Record<string, unknown> = {};
   const query = {
     select: vi.fn(),
     eq: vi.fn(),
     maybeSingle: vi.fn(),
     upsert: vi.fn(),
-    update: vi.fn(),
-    then: (aceitar: (value: { error: null }) => unknown, rejeitar?: (reason: unknown) => unknown) =>
-      Promise.resolve({ error: null }).then(aceitar, rejeitar),
+    update: vi.fn((values: Record<string, unknown>) => {
+      updateStarted = true;
+      updateValues = values;
+      return query;
+    }),
+    then: (
+      aceitar: (value: { data: unknown; error: null }) => unknown,
+      rejeitar?: (reason: unknown) => unknown,
+    ) =>
+      Promise.resolve(
+        updateStarted
+          ? {
+              data: updateReturned
+                ? []
+                : [
+                    {
+                      id: "A1B2C3D4-matricula",
+                      user_id: "verified-user",
+                      user_email: "verified@example.com",
+                      curso_id: "excel-do-zero",
+                      status: "pago",
+                      valor: updateValues["valor"],
+                      mp_payment_id: updateValues["mp_payment_id"],
+                      updated_at: updateValues["updated_at"],
+                    },
+                  ],
+              error: null,
+            }
+          : { data: null, error: null },
+      ).then((value) => {
+        if (updateStarted) updateReturned = true;
+        return aceitar(value);
+      }, rejeitar),
   };
   query.select.mockReturnValue(query);
   query.eq.mockReturnValue(query);
   query.maybeSingle.mockResolvedValue({ data: null, error: null });
   query.upsert.mockResolvedValue({ error: null });
-  query.update.mockReturnValue(query);
 
   const admin = {
     auth: {
@@ -55,6 +87,7 @@ function response(body: unknown, status = 200): Response {
 const runtimeEnv = {
   MP_ACCESS_TOKEN: "server-token",
   APP_URL: "https://cursos.example",
+  RESEND_API_KEY: "resend-test-key",
 };
 
 describe("API de pagamento", () => {
@@ -131,6 +164,7 @@ describe("API de pagamento", () => {
     );
 
     expect(result?.status).toBe(200);
+    expect(await result?.clone().json()).toEqual({ received: true });
     expect(query.update).not.toHaveBeenCalled();
   });
 
@@ -138,7 +172,7 @@ describe("API de pagamento", () => {
     const { query } = criarAdminFake();
     const curso = catalogoInicial().find((item) => item.id === "excel-do-zero");
     if (!curso) throw new Error("Curso de teste ausente do catálogo.");
-    fetchMock.mockResolvedValue(
+    fetchMock.mockImplementation(() =>
       response({
         id: 123,
         status: "approved",
@@ -164,6 +198,47 @@ describe("API de pagamento", () => {
       }),
     );
     expect(query.eq).toHaveBeenLastCalledWith("status", "pendente");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("https://api.resend.com/emails");
+    expect(fetchMock.mock.calls[2]?.[0]).toBe("https://api.resend.com/emails");
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual(
+      expect.objectContaining({
+        to: ["verified@example.com"],
+        html: expect.stringContaining("EAO-123-A1B2"),
+      }),
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual(
+      expect.objectContaining({
+        to: ["bruno005wesley@gmail.com"],
+        subject: "[Nova Venda] Curso de Excel do Zero - verified@example.com",
+      }),
+    );
+  });
+
+  it("não envia e-mails novamente quando o Mercado Pago repete a notificação", async () => {
+    const { query } = criarAdminFake();
+    const curso = catalogoInicial().find((item) => item.id === "excel-do-zero");
+    if (!curso) throw new Error("Curso de teste ausente do catálogo.");
+    fetchMock.mockImplementation(() =>
+      response({
+        id: 123,
+        status: "approved",
+        external_reference: `verified-user:${curso.id}`,
+        transaction_amount: curso.preco,
+        currency_id: "BRL",
+      }),
+    );
+    const criarRequest = () =>
+      new Request("https://cursos.example/api/webhooks/mercadopago?data.id=123&type=payment", {
+        method: "POST",
+      });
+    await handlePaymentApi(criarRequest(), runtimeEnv);
+    await handlePaymentApi(criarRequest(), runtimeEnv);
+
+    expect(query.update).toHaveBeenCalledTimes(2);
+    expect(
+      fetchMock.mock.calls.filter(([url]) => url === "https://api.resend.com/emails"),
+    ).toHaveLength(2);
   });
 
   it("ignora pagamento aprovado com valor diferente do catálogo", async () => {

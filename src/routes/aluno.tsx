@@ -1,6 +1,7 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 
 import { BotaoApostila } from "@/components/BotaoApostila";
+import { ReciboPagamento } from "@/components/ReciboPagamento";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { cursoConcluido, progressoDoCurso } from "@/data/regras";
@@ -23,7 +24,7 @@ export const Route = createFileRoute("/aluno")({
 });
 
 function AreaDoAluno() {
-  const { cursos, matriculas, aluno, pronto, authErro, abrirLogin } = usePortal();
+  const { cursos, matriculas, recibos, aluno, pronto, authErro, abrirLogin } = usePortal();
   const meus = cursos.filter((curso) => matriculas[curso.id]);
 
   return (
@@ -68,6 +69,7 @@ function AreaDoAluno() {
         <ul className="mt-8 space-y-4">
           {meus.map((curso) => {
             const matricula = matriculas[curso.id];
+            const recibo = recibos[curso.id];
             const progresso = progressoDoCurso(curso, matricula);
             const concluido = cursoConcluido(curso, matricula);
             return (
@@ -114,6 +116,7 @@ function AreaDoAluno() {
                       </Link>
                     </Button>
                     <BotaoApostila cursoId={curso.id} />
+                    {recibo && <ReciboPagamento matricula={recibo} cursoTitulo={curso.titulo} />}
                     {concluido && (
                       <Button
                         asChild

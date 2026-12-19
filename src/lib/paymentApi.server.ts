@@ -1,4 +1,5 @@
 import { catalogoInicial } from "@/data/catalogo";
+import { gerarCodigoRecibo, type MatriculaPagamento } from "@/data/recibo";
 import { createSupabaseAdmin, readServerEnv } from "@/lib/supabaseAdmin";
 
 type JsonRecord = Record<string, unknown>;
@@ -28,6 +29,100 @@ function paymentToken(runtimeEnv: unknown): string | undefined {
 function originFor(request: Request, runtimeEnv: unknown): string {
   const configuredUrl = readServerEnv("APP_URL", runtimeEnv);
   return configuredUrl ? new URL(configuredUrl).origin : new URL(request.url).origin;
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => {
+    const entities: Record<string, string> = {
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    };
+    return entities[char] ?? char;
+  });
+}
+
+async function enviarEmailsDoRecibo(
+  matricula: MatriculaPagamento,
+  cursoTitulo: string,
+  runtimeEnv: unknown,
+): Promise<void> {
+  const apiKey = readServerEnv("RESEND_API_KEY", runtimeEnv);
+  if (!apiKey) throw new Error("RESEND_API_KEY não configurada no ambiente do servidor.");
+
+  const from =
+    readServerEnv("RESEND_FROM_EMAIL", runtimeEnv) ?? "EuAprendoOnline <onboarding@resend.dev>";
+  const pagamentoId = matricula.mp_payment_id;
+  if (!pagamentoId) throw new Error("Matrícula aprovada sem ID de pagamento Mercado Pago.");
+
+  const codigo = gerarCodigoRecibo(pagamentoId, matricula.id);
+  const valor =
+    matricula.valor?.toLocaleString("pt-BR", {
+      style: "currency",
+      currency: "BRL",
+    }) ?? "Indisponível";
+  const data = matricula.updated_at
+    ? new Date(matricula.updated_at).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" })
+    : "Indisponível";
+  const cursoSeguro = escapeHtml(cursoTitulo);
+  const emailSeguro = escapeHtml(matricula.user_email);
+  const pagamentoSeguro = escapeHtml(pagamentoId);
+  const codigoSeguro = escapeHtml(codigo);
+  const valorSeguro = escapeHtml(valor);
+  const dataSegura = escapeHtml(data);
+  const userIdSeguro = escapeHtml(matricula.user_id);
+
+  const detalhes = `
+    <p><strong>Código de Recibo:</strong> ${codigoSeguro}</p>
+    <p><strong>Curso:</strong> ${cursoSeguro}</p>
+    <p><strong>E-mail do aluno:</strong> ${emailSeguro}</p>
+    <p><strong>Valor pago:</strong> ${valorSeguro}</p>
+    <p><strong>Data/Hora da aprovação:</strong> ${dataSegura}</p>
+    <p><strong>ID da transação Mercado Pago:</strong> ${pagamentoSeguro}</p>
+    <p><strong>ID da matrícula:</strong> ${escapeHtml(matricula.id)}</p>
+    <p><strong>ID do aluno:</strong> ${userIdSeguro}</p>
+    <p style="color:#15803d;font-weight:700">PAGAMENTO APROVADO</p>`;
+
+  async function enviar(to: string, subject: string, html: string, idempotencyKey: string) {
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        "content-type": "application/json",
+        "Idempotency-Key": idempotencyKey,
+      },
+      body: JSON.stringify({ from, to: [to], subject, html }),
+    });
+    if (!response.ok) {
+      throw new Error(`Resend recusou o envio de e-mail (HTTP ${response.status}).`);
+    }
+  }
+
+  const layout = `<main style="font-family:Arial,sans-serif;line-height:1.6;color:#172033;max-width:640px;margin:auto">
+    <h1 style="color:#2457c5">EuAprendoOnline</h1>
+    <h2>Recibo de Pagamento</h2>
+    ${detalhes}
+  </main>`;
+  const chaveBase = `eao-recibo-${pagamentoId}`;
+
+  await Promise.all([
+    enviar(
+      matricula.user_email,
+      `Recibo de pagamento - ${cursoTitulo}`,
+      layout,
+      `${chaveBase}-aluno`,
+    ),
+    enviar(
+      "bruno005wesley@gmail.com",
+      `[Nova Venda] ${cursoTitulo} - ${matricula.user_email}`,
+      `<main style="font-family:Arial,sans-serif;line-height:1.6;color:#172033">
+        <h1>Nova venda aprovada</h1>${detalhes}
+      </main>`,
+      `${chaveBase}-admin`,
+    ),
+  ]);
 }
 
 async function checkout(request: Request, runtimeEnv: unknown): Promise<Response> {
@@ -239,7 +334,7 @@ async function webhook(request: Request, runtimeEnv: unknown): Promise<Response>
     return apiError("Supabase não configurado corretamente no servidor.", 500);
   }
 
-  const { error: matriculaError } = await admin
+  const { data: matriculasAtualizadas, error: matriculaError } = await admin
     .from("matriculas")
     .update({
       status: "pago",
@@ -249,11 +344,56 @@ async function webhook(request: Request, runtimeEnv: unknown): Promise<Response>
     })
     .eq("user_id", userId)
     .eq("curso_id", cursoId)
-    .eq("status", "pendente");
+    .eq("status", "pendente")
+    .select("id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at");
 
   if (matriculaError) {
     console.error("Não foi possível confirmar a matrícula no Supabase.", matriculaError);
     return apiError("Não foi possível registrar a confirmação do pagamento.", 502);
+  }
+
+  const row = Array.isArray(matriculasAtualizadas)
+    ? matriculasAtualizadas.find(isRecord)
+    : isRecord(matriculasAtualizadas)
+      ? matriculasAtualizadas
+      : undefined;
+  if (!row) return jsonResponse({ received: true });
+
+  if (
+    typeof row["id"] !== "string" ||
+    typeof row["user_id"] !== "string" ||
+    typeof row["user_email"] !== "string" ||
+    typeof row["curso_id"] !== "string" ||
+    typeof row["status"] !== "string" ||
+    (typeof row["valor"] !== "number" && row["valor"] !== null) ||
+    (typeof row["mp_payment_id"] !== "string" && row["mp_payment_id"] !== null) ||
+    (typeof row["updated_at"] !== "string" && row["updated_at"] !== null)
+  ) {
+    console.error("A matrícula aprovada retornou dados incompletos para emissão do recibo.");
+    return apiError("Pagamento confirmado, mas os dados do recibo estão incompletos.", 502);
+  }
+
+  try {
+    await enviarEmailsDoRecibo(
+      {
+        id: row["id"],
+        user_id: row["user_id"],
+        user_email: row["user_email"],
+        curso_id: row["curso_id"],
+        status: row["status"],
+        valor: row["valor"],
+        mp_payment_id: row["mp_payment_id"],
+        updated_at: row["updated_at"],
+      },
+      curso.titulo,
+      runtimeEnv,
+    );
+  } catch (error) {
+    console.error("Pagamento confirmado, mas o envio do recibo por e-mail falhou.", error);
+    return apiError(
+      "Pagamento confirmado, mas não foi possível enviar os recibos por e-mail.",
+      502,
+    );
   }
 
   return jsonResponse({ received: true });

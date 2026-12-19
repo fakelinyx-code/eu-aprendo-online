@@ -13,6 +13,7 @@ import type { User } from "@supabase/supabase-js";
 import { VERSAO_DOS_DADOS, atualizarDados, validarDados } from "@/data/backup";
 import { catalogoInicial } from "@/data/catalogo";
 import { aprovado } from "@/data/regras";
+import { gerarCodigoRecibo, type MatriculaPagamento } from "@/data/recibo";
 import type { Aluno, Curso, DadosPortal, Matricula } from "@/data/types";
 import { getSupabaseClient } from "@/lib/supabaseClient";
 
@@ -25,11 +26,13 @@ interface Portal extends DadosPortal {
   authUserId: string | null;
   authEmail: string | null;
   authErro: string | null;
+  recibos: Record<string, MatriculaPagamento>;
   abrirLogin: () => void;
   fecharLogin: () => void;
   salvarAluno: (aluno: Aluno, userId: string) => void;
   sairDoAluno: () => Promise<void>;
   refrescarMatriculas: () => Promise<void>;
+  buscarMatriculas: (termo: string) => Promise<MatriculaPagamento[]>;
   concluirEtapa: (cursoId: string, etapaId: string) => void;
   registrarProva: (cursoId: string, etapaId: string, nota: number) => void;
   salvarCurso: (curso: Curso) => void;
@@ -84,22 +87,26 @@ function comEtapaConcluida(
   return { ...dados, matriculas: { ...dados.matriculas, [cursoId]: nova } };
 }
 
-interface MatriculaPaga {
-  curso_id: string;
-  status: "pago";
-  updated_at?: string | null;
+function isMatriculaPagamento(value: unknown): value is MatriculaPagamento {
+  if (typeof value !== "object" || value === null) return false;
+  const row = value as Record<string, unknown>;
+  return (
+    typeof row["id"] === "string" &&
+    typeof row["user_id"] === "string" &&
+    typeof row["user_email"] === "string" &&
+    typeof row["curso_id"] === "string" &&
+    typeof row["status"] === "string" &&
+    (typeof row["valor"] === "number" || row["valor"] === null) &&
+    (typeof row["mp_payment_id"] === "string" || row["mp_payment_id"] === null) &&
+    (typeof row["updated_at"] === "string" || row["updated_at"] === null)
+  );
 }
 
-function isMatriculaPaga(value: unknown): value is MatriculaPaga {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "curso_id" in value &&
-    typeof value.curso_id === "string" &&
-    "status" in value &&
-    value.status === "pago" &&
-    (!("updated_at" in value) || value.updated_at === null || typeof value.updated_at === "string")
-  );
+function validarMatriculas(rows: unknown): MatriculaPagamento[] {
+  if (!Array.isArray(rows) || !rows.every(isMatriculaPagamento)) {
+    throw new Error("Resposta inválida ao consultar as matrículas.");
+  }
+  return rows;
 }
 
 function mensagemErro(error: unknown): string {
@@ -118,7 +125,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
   const [authUserId, setAuthUserId] = useState<string | null>(null);
   const [authEmail, setAuthEmail] = useState<string | null>(null);
   const [authErro, setAuthErro] = useState<string | null>(null);
-  const [matriculasPagas, setMatriculasPagas] = useState<Record<string, string>>({});
+  const [matriculasPagas, setMatriculasPagas] = useState<Record<string, MatriculaPagamento>>({});
   const sequenciaConsulta = useRef(0);
 
   useEffect(() => {
@@ -157,19 +164,14 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     try {
       const { data, error } = await getSupabaseClient()
         .from("matriculas")
-        .select("curso_id,status,updated_at")
+        .select("id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at")
         .eq("user_id", userId);
       if (error) throw error;
 
-      const rows: unknown = data;
-      if (!Array.isArray(rows)) throw new Error("Resposta inválida ao carregar as matrículas.");
-
-      const pagas = rows.filter(isMatriculaPaga);
+      const pagas = validarMatriculas(data).filter((matricula) => matricula.status === "pago");
       if (sequencia !== sequenciaConsulta.current) return;
       setMatriculasPagas(
-        Object.fromEntries(
-          pagas.map((matricula) => [matricula.curso_id, matricula.updated_at ?? ""]),
-        ),
+        Object.fromEntries(pagas.map((matricula) => [matricula.curso_id, matricula])),
       );
       setAuthErro(null);
     } catch (error) {
@@ -267,6 +269,43 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     if (authUserId) await carregarMatriculasPagas(authUserId);
   }, [authUserId, carregarMatriculasPagas]);
 
+  const buscarMatriculas = useCallback(async (termo: string) => {
+    const consulta = termo.trim();
+    if (!consulta) return [];
+
+    const codigo = /^EAO-(.+)-([A-Z0-9]{4})$/i.exec(consulta);
+    const pagamentoId = codigo?.[1] ?? consulta;
+    const supabase = getSupabaseClient();
+    const [porPagamento, porEmail] = await Promise.all([
+      supabase
+        .from("matriculas")
+        .select("id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at")
+        .eq("mp_payment_id", pagamentoId),
+      supabase
+        .from("matriculas")
+        .select("id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at")
+        .ilike("user_email", `%${consulta}%`),
+    ]);
+
+    if (porPagamento.error) throw porPagamento.error;
+    if (porEmail.error) throw porEmail.error;
+
+    const encontrados = [
+      ...validarMatriculas(porPagamento.data),
+      ...validarMatriculas(porEmail.data),
+    ];
+    const unicos = new Map(encontrados.map((matricula) => [matricula.id, matricula]));
+
+    return [...unicos.values()].filter((matricula) => {
+      if (!codigo) return true;
+      return (
+        matricula.mp_payment_id !== null &&
+        gerarCodigoRecibo(matricula.mp_payment_id, matricula.id).toUpperCase() ===
+          consulta.toUpperCase()
+      );
+    });
+  }, []);
+
   useEffect(() => {
     if (!authUserId) return;
     const atualizar = () => {
@@ -283,10 +322,10 @@ export function PortalProvider({ children }: { children: ReactNode }) {
   const matriculas = useMemo(
     () =>
       Object.fromEntries(
-        Object.entries(matriculasPagas).map(([cursoId, atualizadaEm]) => [
+        Object.entries(matriculasPagas).map(([cursoId, pagamento]) => [
           cursoId,
           dados.matriculas[cursoId] ?? {
-            matriculadoEm: atualizadaEm || new Date().toISOString(),
+            matriculadoEm: pagamento.updated_at || new Date().toISOString(),
             concluidas: [],
             notas: {},
           },
@@ -363,6 +402,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     () => ({
       ...dados,
       matriculas,
+      recibos: matriculasPagas,
       pronto,
       loginAberto,
       authUserId,
@@ -373,6 +413,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       salvarAluno,
       sairDoAluno,
       refrescarMatriculas,
+      buscarMatriculas,
       concluirEtapa,
       registrarProva,
       salvarCurso,
@@ -384,6 +425,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     [
       dados,
       matriculas,
+      matriculasPagas,
       pronto,
       loginAberto,
       authUserId,
@@ -394,6 +436,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       salvarAluno,
       sairDoAluno,
       refrescarMatriculas,
+      buscarMatriculas,
       concluirEtapa,
       registrarProva,
       salvarCurso,

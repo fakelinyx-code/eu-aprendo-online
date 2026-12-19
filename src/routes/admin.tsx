@@ -1,8 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useRef, useState, type ChangeEvent } from "react";
+import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { CursoEditor, cursoVazio } from "@/components/CursoEditor";
+import { ReciboPagamento } from "@/components/ReciboPagamento";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -14,8 +15,11 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { deliverFile } from "@/data/download";
+import { gerarCodigoRecibo } from "@/data/recibo";
 import { formatarPreco } from "@/data/regras";
+import type { MatriculaPagamento } from "@/data/recibo";
 import type { Curso } from "@/data/types";
 import { usePortal } from "@/store/portal";
 
@@ -23,9 +27,15 @@ export const Route = createFileRoute("/admin")({
   head: () => ({
     meta: [
       { title: "Painel Admin — EuAprendoOnline" },
-      { name: "description", content: "Cadastre, edite e exclua cursos e faça o backup do portal." },
+      {
+        name: "description",
+        content: "Cadastre, edite e exclua cursos e faça o backup do portal.",
+      },
       { property: "og:title", content: "Painel Admin — EuAprendoOnline" },
-      { property: "og:description", content: "Cadastre, edite e exclua cursos e faça o backup do portal." },
+      {
+        property: "og:description",
+        content: "Cadastre, edite e exclua cursos e faça o backup do portal.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
       { name: "robots", content: "noindex" },
@@ -42,9 +52,23 @@ interface Confirmacao {
 }
 
 function PainelAdmin() {
-  const { cursos, pronto, salvarCurso, excluirCurso, restaurarCatalogo, exportarBackup, importarBackup } = usePortal();
+  const {
+    cursos,
+    pronto,
+    salvarCurso,
+    excluirCurso,
+    restaurarCatalogo,
+    exportarBackup,
+    importarBackup,
+    buscarMatriculas,
+  } = usePortal();
   const [edicao, setEdicao] = useState<{ curso: Curso; novo: boolean } | null>(null);
   const [confirmacao, setConfirmacao] = useState<Confirmacao | null>(null);
+  const [termoMatricula, setTermoMatricula] = useState("");
+  const [resultadosMatriculas, setResultadosMatriculas] = useState<MatriculaPagamento[] | null>(
+    null,
+  );
+  const [buscandoMatriculas, setBuscandoMatriculas] = useState(false);
   const arquivo = useRef<HTMLInputElement>(null);
 
   function exportar() {
@@ -58,8 +82,28 @@ function PainelAdmin() {
     evento.target.value = "";
     if (!escolhido) return;
     const texto = await escolhido.text();
-    if (importarBackup(texto)) toast.success("Backup importado: cursos, matrículas e dados do aluno foram restaurados.");
+    if (importarBackup(texto))
+      toast.success("Backup importado: cursos, matrículas e dados do aluno foram restaurados.");
     else toast.error("Este arquivo não é um backup válido do portal.");
+  }
+
+  async function consultarMatriculas(evento: FormEvent<HTMLFormElement>) {
+    evento.preventDefault();
+    if (!termoMatricula.trim()) {
+      toast.error("Informe um código de recibo, ID de pagamento ou e-mail.");
+      return;
+    }
+
+    setBuscandoMatriculas(true);
+    setResultadosMatriculas(null);
+    try {
+      setResultadosMatriculas(await buscarMatriculas(termoMatricula));
+    } catch (error) {
+      const mensagem = error instanceof Error ? error.message : "Erro desconhecido.";
+      toast.error(`Não foi possível consultar as matrículas: ${mensagem}`);
+    } finally {
+      setBuscandoMatriculas(false);
+    }
   }
 
   if (edicao) {
@@ -84,8 +128,70 @@ function PainelAdmin() {
     <div className="mx-auto max-w-5xl px-4 py-10">
       <h1 className="text-3xl font-semibold sm:text-4xl">Painel Admin</h1>
       <p className="mt-2 text-muted-foreground">
-        Gerencie o catálogo. Tudo fica salvo neste navegador; use o backup para levar os dados a outro aparelho.
+        Gerencie o catálogo. Tudo fica salvo neste navegador; use o backup para levar os dados a
+        outro aparelho.
       </p>
+
+      <section className="mt-8 rounded-2xl border bg-card p-5">
+        <h2 className="text-2xl font-semibold">Consultar matrículas e recibos</h2>
+        <p className="mt-2 text-sm text-muted-foreground">
+          Busque por código de recibo, ID da transação Mercado Pago ou e-mail do aluno.
+        </p>
+        <form
+          className="mt-4 flex flex-col gap-2 sm:flex-row"
+          role="search"
+          onSubmit={consultarMatriculas}
+        >
+          <Input
+            value={termoMatricula}
+            onChange={(evento) => setTermoMatricula(evento.target.value)}
+            placeholder="EAO-123456789-A1B2, pagamento ou e-mail"
+            aria-label="Código de recibo, ID Mercado Pago ou e-mail"
+            disabled={!pronto || buscandoMatriculas}
+          />
+          <Button type="submit" disabled={!pronto || buscandoMatriculas}>
+            <i className="fa-solid fa-magnifying-glass" aria-hidden="true" />
+            {buscandoMatriculas ? "Consultando…" : "Consultar"}
+          </Button>
+        </form>
+        {resultadosMatriculas !== null &&
+          (resultadosMatriculas.length === 0 ? (
+            <p className="mt-4 text-sm text-muted-foreground">Nenhuma matrícula encontrada.</p>
+          ) : (
+            <ul className="mt-4 divide-y rounded-xl border">
+              {resultadosMatriculas.map((matricula) => {
+                const cursoTitulo =
+                  cursos.find((curso) => curso.id === matricula.curso_id)?.titulo ??
+                  matricula.curso_id;
+                return (
+                  <li
+                    key={matricula.id}
+                    className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold">{cursoTitulo}</p>
+                      <p className="break-all text-sm text-muted-foreground">
+                        {matricula.user_email} · {matricula.status}
+                      </p>
+                      <p className="mt-1 break-all text-xs text-muted-foreground">
+                        Pagamento: {matricula.mp_payment_id ?? "sem transação"} · Valor:{" "}
+                        {matricula.valor === null ? "—" : formatarPreco(matricula.valor)}
+                      </p>
+                      {matricula.status === "pago" && matricula.mp_payment_id !== null && (
+                        <p className="mt-1 break-all font-mono text-xs">
+                          Código: {gerarCodigoRecibo(matricula.mp_payment_id, matricula.id)}
+                        </p>
+                      )}
+                    </div>
+                    {matricula.status === "pago" && matricula.mp_payment_id !== null && (
+                      <ReciboPagamento matricula={matricula} cursoTitulo={cursoTitulo} />
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          ))}
+      </section>
 
       <div className="mt-6 flex flex-wrap gap-2">
         <Button disabled={!pronto} onClick={() => setEdicao({ curso: cursoVazio(), novo: true })}>
@@ -121,7 +227,8 @@ function PainelAdmin() {
             })
           }
         >
-          <i className="fa-solid fa-clock-rotate-left" aria-hidden="true" /> Restaurar catálogo inicial
+          <i className="fa-solid fa-clock-rotate-left" aria-hidden="true" /> Restaurar catálogo
+          inicial
         </Button>
       </div>
 
@@ -133,11 +240,15 @@ function PainelAdmin() {
       ) : (
         <ul className="mt-4 divide-y rounded-2xl border bg-card">
           {cursos.map((curso) => (
-            <li key={curso.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 p-4">
+            <li
+              key={curso.id}
+              className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 p-4"
+            >
               <div className="min-w-0">
                 <p className="truncate font-semibold">{curso.titulo}</p>
                 <p className="truncate text-sm text-muted-foreground">
-                  {curso.categoria} · {curso.cargaHoraria} h · {formatarPreco(curso.preco)} · {curso.grade.length} etapas
+                  {curso.categoria} · {curso.cargaHoraria} h · {formatarPreco(curso.preco)} ·{" "}
+                  {curso.grade.length} etapas
                 </p>
               </div>
               <div className="flex shrink-0 gap-1">
@@ -156,7 +267,8 @@ function PainelAdmin() {
                   onClick={() =>
                     setConfirmacao({
                       titulo: `Excluir "${curso.titulo}"?`,
-                      texto: "O curso sai da vitrine e as matrículas e o progresso nele são apagados.",
+                      texto:
+                        "O curso sai da vitrine e as matrículas e o progresso nele são apagados.",
                       botao: "Excluir",
                       acao: () => {
                         excluirCurso(curso.id);
@@ -173,7 +285,10 @@ function PainelAdmin() {
         </ul>
       )}
 
-      <AlertDialog open={confirmacao !== null} onOpenChange={(aberto) => !aberto && setConfirmacao(null)}>
+      <AlertDialog
+        open={confirmacao !== null}
+        onOpenChange={(aberto) => !aberto && setConfirmacao(null)}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{confirmacao?.titulo}</AlertDialogTitle>
@@ -181,7 +296,9 @@ function PainelAdmin() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancelar</AlertDialogCancel>
-            <AlertDialogAction onClick={() => confirmacao?.acao()}>{confirmacao?.botao}</AlertDialogAction>
+            <AlertDialogAction onClick={() => confirmacao?.acao()}>
+              {confirmacao?.botao}
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

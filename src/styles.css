@@ -231,4 +231,35 @@
     background: white;
     print-color-adjust: exact;
   }
+
+  .recibo-dialog-content {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    transform: none !important;
+    overflow: visible !important;
+    border: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+  }
+
+  .recibo-dialog-content > button,
+  .recibo-dialog-content .no-print {
+    display: none !important;
+  }
+
+  .recibo-impressao {
+    max-width: 760px;
+    margin: 0 auto;
+    border: 0 !important;
+    background: white !important;
+    color: #111 !important;
+  }
+
+  .recibo-impressao * {
+    color: #111 !important;
+  }
 }
