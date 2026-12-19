@@ -1,0 +1,409 @@
+.apostila-pagina {
+  min-height: 100%;
+  padding: 1.5rem 1rem 4rem;
+  background: #e9edf3;
+  color: #17243a;
+  font-family: "Nunito", Arial, sans-serif;
+}
+
+.apostila-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  margin: 0 auto 1.5rem;
+  max-width: 210mm;
+  border-radius: 0.75rem;
+  padding: 0.75rem 1rem;
+  background: #16416f;
+  color: #fff;
+}
+
+.apostila-toolbar p {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.apostila-toolbar button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+  border: 0;
+  border-radius: 0.5rem;
+  padding: 0.65rem 1rem;
+  background: #f3a342;
+  color: #17243a;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.apostila-documento {
+  position: relative;
+  isolation: isolate;
+  width: min(100%, 210mm);
+  min-height: 297mm;
+  margin: 0 auto;
+  overflow: hidden;
+  padding: 18mm 17mm 22mm;
+  background: #fff;
+  color: #202b3d;
+  box-shadow: 0 0.5rem 2rem #17243a24;
+  font-size: 10.5pt;
+  line-height: 1.62;
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+.apostila-documento > :not(.apostila-marca-dagua) {
+  position: relative;
+  z-index: 1;
+}
+
+.apostila-marca-dagua {
+  position: fixed;
+  z-index: 0;
+  top: 39%;
+  left: 50%;
+  color: #16416f;
+  font-family: "Baloo 2", "Nunito", Arial, sans-serif;
+  font-size: 112pt;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  opacity: 0.045;
+  transform: translate(-50%, -50%) rotate(-24deg);
+  pointer-events: none;
+}
+
+.apostila-capa {
+  min-height: 255mm;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  break-after: page;
+  page-break-after: always;
+}
+
+.apostila-marca-topo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.2rem;
+}
+
+.apostila-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  color: #16416f;
+}
+
+.apostila-logo svg {
+  display: block;
+  width: 42px;
+  height: 42px;
+  flex: none;
+}
+
+.apostila-logo strong,
+.apostila-logo small {
+  display: block;
+  line-height: 1.1;
+}
+
+.apostila-logo strong {
+  font-family: "Baloo 2", "Nunito", Arial, sans-serif;
+  font-size: 1.2rem;
+  font-weight: 800;
+}
+
+.apostila-logo small {
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.apostila-selo {
+  color: #66748a;
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-align: right;
+}
+
+.apostila-imagem-capa {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  object-fit: cover;
+  background: #101a2b;
+}
+
+.apostila-titulo-capa {
+  margin-top: 1.75rem;
+  border-left: 5px solid #f3a342;
+  padding: 0.1rem 0 0.1rem 1.1rem;
+}
+
+.apostila-titulo-capa > p:first-child,
+.apostila-identificador {
+  margin: 0 0 0.35rem;
+  color: #d27a16;
+  font-size: 0.67rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+}
+
+.apostila-titulo-capa h1 {
+  margin: 0;
+  color: #16416f;
+  font-family: "Baloo 2", "Nunito", Arial, sans-serif;
+  font-size: 30pt;
+  font-weight: 800;
+  line-height: 1.12;
+}
+
+.apostila-dados-curso {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.apostila-dados-curso span {
+  border-radius: 999px;
+  padding: 0.28rem 0.7rem;
+  background: #edf3fa;
+  color: #16416f;
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.apostila-descricao {
+  max-width: 150mm;
+  margin: 1rem 0 0;
+  color: #4a586d;
+}
+
+.apostila-faixa-laranja {
+  width: 100%;
+  height: 4px;
+  margin-top: auto;
+  background: linear-gradient(90deg, #f3a342 0 28%, #16416f 28% 100%);
+}
+
+.apostila-introducao,
+.apostila-aula,
+.apostila-revisao {
+  break-before: page;
+  page-break-before: always;
+}
+
+.apostila-documento h2 {
+  margin: 0 0 1rem;
+  color: #16416f;
+  font-family: "Baloo 2", "Nunito", Arial, sans-serif;
+  font-size: 22pt;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.apostila-conteudo h3 {
+  margin: 1.3rem 0 0.35rem;
+  border-bottom: 1px solid #e3e9f0;
+  padding-bottom: 0.2rem;
+  color: #16416f;
+  font-size: 13pt;
+  font-weight: 800;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.apostila-conteudo h4 {
+  margin: 0.9rem 0 0.15rem;
+  color: #244e78;
+  font-size: 10.5pt;
+  font-weight: 800;
+  break-after: avoid;
+  page-break-after: avoid;
+}
+
+.apostila-conteudo p {
+  margin: 0.35rem 0 0.65rem;
+  orphans: 3;
+  widows: 3;
+}
+
+.apostila-conteudo strong {
+  color: #173c64;
+}
+
+.apostila-conteudo ul,
+.apostila-conteudo ol {
+  margin: 0.4rem 0 0.85rem;
+  padding-left: 1.4rem;
+}
+
+.apostila-conteudo li {
+  margin: 0.22rem 0;
+  padding-left: 0.15rem;
+}
+
+.apostila-conteudo ul li::marker,
+.apostila-questoes > li::marker {
+  color: #e28d2d;
+  font-weight: 800;
+}
+
+.apostila-conteudo blockquote {
+  margin: 0.85rem 0;
+  border-left: 3px solid #f3a342;
+  padding: 0.35rem 0 0.35rem 0.8rem;
+  color: #4d5d72;
+  font-style: italic;
+}
+
+.apostila-questoes {
+  margin: 1.25rem 0 0;
+  padding-left: 1.5rem;
+}
+
+.apostila-questao {
+  margin: 0 0 1rem;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.apostila-questao > strong {
+  color: #16416f;
+}
+
+.apostila-questao ol {
+  margin: 0.35rem 0 0;
+  padding-left: 1.4rem;
+  list-style-type: upper-alpha;
+}
+
+.apostila-rodape-final {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-top: 2rem;
+  border-top: 2px solid #f3a342;
+  padding-top: 1rem;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.apostila-rodape-final p {
+  margin: 0;
+  color: #66748a;
+  font-size: 0.75rem;
+}
+
+.apostila-estado {
+  max-width: 42rem;
+  margin: 4rem auto;
+  padding: 2rem;
+  border-radius: 1rem;
+  background: #fff;
+  color: #17243a;
+  text-align: center;
+}
+
+.apostila-estado a {
+  color: #16416f;
+  font-weight: 800;
+  text-decoration: underline;
+}
+
+@page {
+  size: A4;
+  margin: 16mm 17mm 19mm;
+
+  @bottom-left {
+    color: #637187;
+    content: "EAO · EuAprendoOnline";
+    font-family: "Nunito", Arial, sans-serif;
+    font-size: 8pt;
+  }
+
+  @bottom-right {
+    color: #637187;
+    content: "Página " counter(page);
+    font-family: "Nunito", Arial, sans-serif;
+    font-size: 8pt;
+  }
+}
+
+@media print {
+  html,
+  body {
+    min-width: 0 !important;
+    background: #fff !important;
+    color: #202b3d !important;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .apostila-pagina,
+  .apostila-pagina * {
+    visibility: visible !important;
+  }
+
+  .apostila-pagina {
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    width: 100% !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    background: #fff !important;
+  }
+
+  .apostila-toolbar {
+    display: none !important;
+  }
+
+  .apostila-documento {
+    width: 100% !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    font-size: 10pt;
+  }
+
+  .apostila-capa {
+    min-height: 258mm;
+  }
+
+  .apostila-marca-dagua {
+    position: fixed;
+  }
+}
+
+@media screen and (max-width: 640px) {
+  .apostila-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .apostila-toolbar button {
+    justify-content: center;
+  }
+
+  .apostila-documento {
+    padding: 2rem 1.25rem;
+    font-size: 0.95rem;
+  }
+
+  .apostila-titulo-capa h1 {
+    font-size: 2rem;
+  }
+}
