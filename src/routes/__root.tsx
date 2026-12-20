@@ -13,6 +13,7 @@ import { useEffect, type ReactNode } from "react";
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { LoginDialog } from "@/components/LoginDialog";
+import { ConfirmacaoNomeDialog } from "@/components/ConfirmacaoNomeDialog";
 import { SiteFooter, SiteHeader } from "@/components/SiteHeader";
 import { Toaster } from "@/components/ui/sonner";
 import { PortalProvider } from "@/store/portal";
@@ -86,10 +87,16 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: "EuAprendoOnline" },
-      { name: "description", content: "Portal de cursos de qualificação profissional com aulas, provas e certificado." },
+      {
+        name: "description",
+        content: "Portal de cursos de qualificação profissional com aulas, provas e certificado.",
+      },
       { name: "author", content: "EuAprendoOnline" },
       { property: "og:title", content: "EuAprendoOnline" },
-      { property: "og:description", content: "Portal de cursos de qualificação profissional com aulas, provas e certificado." },
+      {
+        property: "og:description",
+        content: "Portal de cursos de qualificação profissional com aulas, provas e certificado.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -103,7 +110,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {
         rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=Baloo+2:wght@700;800&family=Nunito:wght@400;600;700;800&display=swap",
+        href: "https://fonts.googleapis.com/css2?family=Baloo+2:wght@700;800&family=Great+Vibes&family=Nunito:wght@400;600;700;800&family=Playfair+Display:wght@600;700&display=swap",
       },
       {
         rel: "stylesheet",
@@ -145,6 +152,7 @@ function RootComponent() {
         <SiteFooter />
       </div>
       <LoginDialog />
+      <ConfirmacaoNomeDialog />
       <Toaster position="top-center" richColors />
     </QueryClientProvider>
   );

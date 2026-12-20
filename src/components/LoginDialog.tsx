@@ -25,6 +25,7 @@ export function LoginDialog() {
     authUserId,
     authEmail,
     authErro,
+    nomeCertificado,
     loginAberto,
     fecharLogin,
     salvarAluno,
@@ -104,8 +105,21 @@ export function LoginDialog() {
       if (!data.user || !data.session)
         throw new Error("O Supabase não confirmou a sessão do aluno.");
 
-      salvarAluno({ nome: nome.trim(), email: data.user.email ?? emailLimpo }, data.user.id);
-      toast.success(`Olá, ${nome.trim().split(" ")[0] ?? nome.trim()}! E-mail confirmado.`);
+      const metadata = data.user.user_metadata;
+      const nomePerfil =
+        metadata["nome_confirmado"] === true
+          ? typeof metadata["nome_certificado"] === "string"
+            ? metadata["nome_certificado"]
+            : typeof metadata["full_name"] === "string"
+              ? metadata["full_name"]
+              : nome.trim()
+          : nome.trim();
+      salvarAluno(
+        { nome: nomePerfil, email: data.user.email ?? emailLimpo },
+        data.user.id,
+        metadata["nome_confirmado"] === true,
+      );
+      toast.success(`Olá, ${nomePerfil.split(" ")[0] ?? nomePerfil}! E-mail confirmado.`);
       fecharLogin();
     } catch (error) {
       setErro(mensagemErro(error));
@@ -151,7 +165,7 @@ export function LoginDialog() {
         {authUserId ? (
           <div className="space-y-4">
             <p className="rounded-lg bg-secondary p-3 text-sm">
-              {aluno?.nome ?? "Aluno"} · {authEmail ?? aluno?.email}
+              {nomeCertificado || aluno?.nome || "Aluno"} · {authEmail ?? aluno?.email}
             </p>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={sair} disabled={carregando}>

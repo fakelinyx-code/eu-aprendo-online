@@ -24,7 +24,18 @@ export const Route = createFileRoute("/aluno")({
 });
 
 function AreaDoAluno() {
-  const { cursos, matriculas, recibos, aluno, pronto, authErro, abrirLogin } = usePortal();
+  const {
+    cursos,
+    matriculas,
+    recibos,
+    aluno,
+    authUserId,
+    nomeCertificado,
+    pronto,
+    authErro,
+    abrirLogin,
+    editarNomeCertificado,
+  } = usePortal();
   const meus = cursos.filter((curso) => matriculas[curso.id]);
 
   return (
@@ -39,6 +50,22 @@ function AreaDoAluno() {
           "Confirme seu e-mail para acessar suas matrículas e certificados."
         )}
       </p>
+      {authUserId && (
+        <Button
+          type="button"
+          variant="outline"
+          className="mt-4"
+          onClick={editarNomeCertificado}
+          aria-label={
+            nomeCertificado
+              ? `Editar nome do certificado: ${nomeCertificado}`
+              : "Editar nome do certificado"
+          }
+        >
+          <i className="fa-solid fa-pen-to-square" aria-hidden="true" />
+          Editar nome do certificado
+        </Button>
+      )}
       {!aluno && pronto && (
         <Button className="mt-4" onClick={abrirLogin}>
           <i className="fa-solid fa-right-to-bracket" aria-hidden="true" /> Entrar ou cadastrar

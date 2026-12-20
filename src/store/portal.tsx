@@ -32,12 +32,18 @@ interface Portal extends DadosPortal {
   loginAberto: boolean;
   authUserId: string | null;
   authEmail: string | null;
+  nomeCertificado: string;
+  nomeConfirmado: boolean;
+  edicaoNomeAberta: boolean;
   authErro: string | null;
   configuracaoPrecosErro: string | null;
   recibos: Record<string, MatriculaPagamento>;
   abrirLogin: () => void;
   fecharLogin: () => void;
-  salvarAluno: (aluno: Aluno, userId: string) => void;
+  salvarAluno: (aluno: Aluno, userId: string, confirmado?: boolean) => void;
+  confirmarNomeCertificado: (nome: string) => Promise<void>;
+  editarNomeCertificado: () => void;
+  cancelarEdicaoNomeCertificado: () => void;
   sairDoAluno: () => Promise<void>;
   refrescarMatriculas: () => Promise<void>;
   buscarMatriculas: (termo: string) => Promise<MatriculaPagamento[]>;
@@ -177,6 +183,9 @@ export function PortalProvider({ children }: { children: ReactNode }) {
   const [authPronto, setAuthPronto] = useState(false);
   const [authUserId, setAuthUserId] = useState<string | null>(null);
   const [authEmail, setAuthEmail] = useState<string | null>(null);
+  const [nomeCertificado, setNomeCertificado] = useState("");
+  const [nomeConfirmado, setNomeConfirmado] = useState(false);
+  const [edicaoNomeAberta, setEdicaoNomeAberta] = useState(false);
   const [authErro, setAuthErro] = useState<string | null>(null);
   const [configuracaoPrecosErro, setConfiguracaoPrecosErro] = useState<string | null>(null);
   const [configuracoesPrecos, setConfiguracoesPrecos] = useState<
@@ -240,6 +249,9 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     const { error } = await getSupabaseClient().auth.signOut();
     if (error) throw error;
     setDados((d) => ({ ...d, aluno: null, matriculas: {} }));
+    setNomeCertificado("");
+    setNomeConfirmado(false);
+    setEdicaoNomeAberta(false);
   }, []);
 
   const carregarMatriculasPagas = useCallback(async (userId: string, email?: string | null) => {
@@ -273,11 +285,14 @@ export function PortalProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const salvarAluno = useCallback(
-    (aluno: Aluno, userId: string) => {
+    (aluno: Aluno, userId: string, confirmado = false) => {
       setDados((d) => ({ ...d, aluno }));
       sequenciaConsulta.current++;
       setAuthUserId(userId);
       setAuthEmail(aluno.email);
+      setNomeCertificado(aluno.nome);
+      setNomeConfirmado(confirmado);
+      setEdicaoNomeAberta(false);
       setMatriculasPagas({});
       setAuthPronto(false);
       setTimeout(() => void carregarMatriculasPagas(userId, aluno.email), 0);
@@ -291,6 +306,9 @@ export function PortalProvider({ children }: { children: ReactNode }) {
         sequenciaConsulta.current++;
         setAuthUserId(null);
         setAuthEmail(null);
+        setNomeCertificado("");
+        setNomeConfirmado(false);
+        setEdicaoNomeAberta(false);
         setMatriculasPagas({});
         setAuthErro(null);
         setAuthPronto(true);
@@ -301,6 +319,16 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       sequenciaConsulta.current++;
       setAuthUserId(user.id);
       setAuthEmail(user.email ?? null);
+      const metadata = user.user_metadata;
+      const nomeMetadata =
+        typeof metadata["nome_certificado"] === "string"
+          ? metadata["nome_certificado"]
+          : typeof metadata["full_name"] === "string"
+            ? metadata["full_name"]
+            : "";
+      setNomeCertificado(nomeMetadata);
+      setNomeConfirmado(metadata["nome_confirmado"] === true);
+      setEdicaoNomeAberta(false);
       setMatriculasPagas({});
       setAuthPronto(false);
       setTimeout(() => void carregarMatriculasPagas(user.id, user.email), 0);
@@ -327,6 +355,9 @@ export function PortalProvider({ children }: { children: ReactNode }) {
           sequenciaConsulta.current++;
           setAuthUserId(null);
           setAuthEmail(null);
+          setNomeCertificado("");
+          setNomeConfirmado(false);
+          setEdicaoNomeAberta(false);
           setMatriculasPagas({});
           setDados((atual) => (atual.aluno ? { ...atual, aluno: null } : atual));
           setAuthErro(`Não foi possível validar sua sessão: ${mensagemErro(error)}`);
@@ -343,16 +374,52 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     };
   }, [aceitarSessao]);
 
+  const confirmarNomeCertificado = useCallback(
+    async (nomeInformado: string) => {
+      const nome = nomeInformado.trim().replace(/\s+/g, " ");
+      if (nome.length < 3) throw new Error("Informe seu nome completo.");
+      if (!authUserId) throw new Error("Entre na sua conta para confirmar o nome do certificado.");
+
+      const { data, error } = await getSupabaseClient().auth.updateUser({
+        data: {
+          full_name: nome,
+          nome_certificado: nome,
+          nome_confirmado: true,
+        },
+      });
+      if (error) throw error;
+      if (!data.user) throw new Error("O Supabase não confirmou a atualização do nome.");
+
+      setNomeCertificado(nome);
+      setNomeConfirmado(true);
+      setEdicaoNomeAberta(false);
+      setAuthEmail(data.user.email ?? authEmail);
+      setDados((atual) => ({
+        ...atual,
+        aluno: { nome, email: data.user.email ?? authEmail ?? "" },
+      }));
+    },
+    [authEmail, authUserId],
+  );
+
+  const editarNomeCertificado = useCallback(() => {
+    if (authUserId) setEdicaoNomeAberta(true);
+  }, [authUserId]);
+
+  const cancelarEdicaoNomeCertificado = useCallback(() => {
+    setEdicaoNomeAberta(false);
+  }, []);
+
   useEffect(() => {
     if (!dadosProntos || !authUserId || !authEmail) return;
     if (dados.aluno?.email.toLowerCase() === authEmail.toLowerCase()) return;
 
     setDados((atual) => ({
       ...atual,
-      aluno: { nome: "Aluno", email: authEmail },
+      aluno: { nome: nomeCertificado || "Aluno", email: authEmail },
       matriculas: {},
     }));
-  }, [dadosProntos, dados.aluno, authEmail, authUserId]);
+  }, [dadosProntos, dados.aluno, authEmail, authUserId, nomeCertificado]);
 
   const refrescarMatriculas = useCallback(async () => {
     if (authUserId) await carregarMatriculasPagas(authUserId, authEmail);
@@ -438,7 +505,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     };
   }, [authEmail, authUserId, carregarMatriculasPagas]);
 
-  const pronto = dadosProntos && authPronto;
+  const pronto = dadosProntos && authPronto && (!authUserId || nomeConfirmado);
   const administrador = Boolean(authUserId && emailEhAdmin(authEmail));
   const cursos = useMemo(
     () =>
@@ -552,11 +619,17 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       loginAberto,
       authUserId,
       authEmail,
+      nomeCertificado,
+      nomeConfirmado,
+      edicaoNomeAberta,
       authErro,
       configuracaoPrecosErro,
       abrirLogin,
       fecharLogin,
       salvarAluno,
+      confirmarNomeCertificado,
+      editarNomeCertificado,
+      cancelarEdicaoNomeCertificado,
       sairDoAluno,
       refrescarMatriculas,
       buscarMatriculas,
@@ -582,11 +655,17 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       loginAberto,
       authUserId,
       authEmail,
+      nomeCertificado,
+      nomeConfirmado,
+      edicaoNomeAberta,
       authErro,
       configuracaoPrecosErro,
       abrirLogin,
       fecharLogin,
       salvarAluno,
+      confirmarNomeCertificado,
+      editarNomeCertificado,
+      cancelarEdicaoNomeCertificado,
       sairDoAluno,
       refrescarMatriculas,
       buscarMatriculas,

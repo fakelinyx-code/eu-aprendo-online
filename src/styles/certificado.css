@@ -1,0 +1,348 @@
+.certificado-pagina {
+  padding: 1.5rem 1rem 3rem;
+}
+
+.certificado-folha {
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  width: min(100%, 1122px);
+  aspect-ratio: 297 / 210;
+  min-height: 640px;
+  margin: 0 auto;
+  overflow: hidden;
+  color: #09244b;
+  background: #fff;
+  box-shadow: 0 18px 48px rgb(3 18 42 / 28%);
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+.certificado-moldura-externa,
+.certificado-moldura-interna {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.certificado-moldura-externa {
+  inset: 12px;
+  border: 5px solid #09244b;
+}
+
+.certificado-moldura-interna {
+  inset: 21px;
+  border: 1.5px solid #b8860b;
+  box-shadow: inset 0 0 0 2px rgb(230 194 102 / 42%);
+}
+
+.certificado-ondas {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.88;
+  pointer-events: none;
+}
+
+.certificado-ornamento-borda {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  width: min(45%, 430px);
+  height: auto;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.certificado-ornamento-superior {
+  top: 2.4%;
+}
+
+.certificado-ornamento-inferior {
+  bottom: 2.4%;
+  transform: translateX(-50%) rotate(180deg);
+}
+
+.certificado-medalha {
+  position: absolute;
+  z-index: 3;
+  top: 5.5%;
+  left: 5.5%;
+  width: 10%;
+  height: auto;
+  filter: drop-shadow(0 3px 4px rgb(9 36 75 / 24%));
+}
+
+.certificado-conteudo {
+  position: absolute;
+  z-index: 2;
+  inset: 5.5% 10% 5%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  text-align: center;
+}
+
+.certificado-emblema {
+  display: block;
+  width: 156px;
+  height: auto;
+  flex: 0 0 auto;
+  margin-top: -6px;
+}
+
+.certificado-titulo {
+  margin: -4px 0 0;
+  color: #09244b;
+  font-family: "Playfair Display", Georgia, serif;
+  font-size: clamp(2rem, 3.2vw, 2.8rem);
+  font-weight: 700;
+  line-height: 1;
+  text-transform: none;
+}
+
+.certificado-subtitulo {
+  margin: 0;
+  color: #243856;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(0.9rem, 1.4vw, 1.08rem);
+  font-style: italic;
+}
+
+.certificado-nome {
+  max-width: 100%;
+  margin: -4px 0 -7px;
+  overflow-wrap: anywhere;
+  color: #9a8442;
+  font-family: "Great Vibes", "Brush Script MT", cursive;
+  font-size: clamp(2.4rem, 4.2vw, 3.5rem);
+  line-height: 1.12;
+}
+
+.certificado-arabesco-nome {
+  display: block;
+  width: min(58%, 430px);
+  height: auto;
+  flex: 0 0 auto;
+}
+
+.certificado-texto {
+  max-width: 84%;
+  margin: 0;
+  color: #1d2d45;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(0.79rem, 1.15vw, 0.97rem);
+  line-height: 1.45;
+}
+
+.certificado-texto strong {
+  color: #09244b;
+  font-weight: 700;
+}
+
+.certificado-autenticidade {
+  margin: 0;
+  color: #4a5870;
+  font-size: clamp(0.65rem, 0.9vw, 0.76rem);
+  letter-spacing: 0.01em;
+}
+
+.certificado-autenticidade strong {
+  color: #09244b;
+  font-family: "Nunito", Arial, sans-serif;
+  font-size: 0.96em;
+  letter-spacing: 0.04em;
+}
+
+.certificado-assinatura {
+  display: flex;
+  width: min(36%, 320px);
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+  color: #09244b;
+}
+
+.certificado-rubrica {
+  display: block;
+  width: 145px;
+  height: auto;
+  margin-bottom: -2px;
+}
+
+.certificado-linha-assinatura {
+  width: 100%;
+  border-top: 1.2px solid #09244b;
+}
+
+.certificado-diretor {
+  margin: 5px 0 0;
+  color: #09244b;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(0.76rem, 1.05vw, 0.9rem);
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.certificado-cargo {
+  margin: 2px 0 0;
+  color: #243856;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(0.68rem, 0.9vw, 0.78rem);
+  line-height: 1.2;
+}
+
+@media (max-width: 700px) {
+  .certificado-pagina {
+    padding: 1rem 0.5rem 2rem;
+  }
+
+  .certificado-folha {
+    min-height: 680px;
+    aspect-ratio: auto;
+  }
+
+  .certificado-moldura-externa {
+    inset: 8px;
+    border-width: 4px;
+  }
+
+  .certificado-moldura-interna {
+    inset: 15px;
+  }
+
+  .certificado-conteudo {
+    inset: 5% 8% 5%;
+    gap: 1rem;
+    justify-content: center;
+  }
+
+  .certificado-emblema {
+    width: 138px;
+  }
+
+  .certificado-medalha {
+    top: 4%;
+    left: 4%;
+    width: 16%;
+  }
+
+  .certificado-texto {
+    max-width: 95%;
+    font-size: 0.92rem;
+  }
+
+  .certificado-assinatura {
+    width: min(80%, 320px);
+    margin-top: 0.5rem;
+  }
+}
+
+@page {
+  size: A4 landscape;
+  margin: 0;
+}
+
+@media print {
+  html,
+  body {
+    width: 297mm;
+    height: 210mm;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden;
+    background: #fff !important;
+    color: #09244b !important;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  body > * {
+    margin: 0 !important;
+  }
+
+  .certificado-pagina {
+    width: 297mm;
+    height: 210mm;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .certificado-folha {
+    width: 297mm;
+    height: 210mm;
+    min-height: 0;
+    max-width: none;
+    margin: 0;
+    aspect-ratio: auto;
+    overflow: hidden;
+    box-shadow: none;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .certificado-moldura-externa {
+    inset: 3.5mm;
+    border-width: 1.4mm;
+  }
+
+  .certificado-moldura-interna {
+    inset: 6.5mm;
+    border-width: 0.35mm;
+    box-shadow: inset 0 0 0 0.45mm rgb(230 194 102 / 45%);
+  }
+
+  .certificado-conteudo {
+    inset: 5% 10% 5%;
+  }
+
+  .certificado-emblema {
+    width: 42mm;
+    margin-top: -2mm;
+  }
+
+  .certificado-titulo {
+    font-size: 29pt;
+  }
+
+  .certificado-subtitulo {
+    font-size: 12pt;
+  }
+
+  .certificado-nome {
+    font-size: 37pt;
+  }
+
+  .certificado-arabesco-nome {
+    width: 112mm;
+  }
+
+  .certificado-texto {
+    max-width: 225mm;
+    font-size: 11pt;
+    line-height: 1.4;
+  }
+
+  .certificado-autenticidade {
+    font-size: 8pt;
+  }
+
+  .certificado-assinatura {
+    width: 74mm;
+  }
+
+  .certificado-rubrica {
+    width: 40mm;
+  }
+
+  .certificado-diretor {
+    font-size: 10pt;
+  }
+
+  .certificado-cargo {
+    font-size: 9pt;
+  }
+}
