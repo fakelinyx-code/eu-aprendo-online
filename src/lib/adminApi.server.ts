@@ -327,6 +327,108 @@ async function salvarConfiguracaoAdmin(request: Request, admin: AdminClient): Pr
   return jsonResponse({ configuracao });
 }
 
+async function corrigirNomeCertificado(request: Request, runtimeEnv: unknown): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Corpo JSON inválido." }, 400);
+  }
+
+  if (!isRecord(body) || typeof body["email"] !== "string" || typeof body["nome"] !== "string") {
+    return jsonResponse({ error: "Informe o e-mail e o novo nome completo do aluno." }, 400);
+  }
+
+  const email = body["email"].trim().toLowerCase();
+  const nome = body["nome"].trim().replace(/\s+/g, " ");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    return jsonResponse({ error: "Informe um e-mail válido." }, 400);
+  }
+  if (nome.length < 3 || nome.length > 120) {
+    return jsonResponse({ error: "O novo nome deve ter entre 3 e 120 caracteres." }, 400);
+  }
+
+  const [supabaseUrl, viteSupabaseUrl, secretKey] = await Promise.all([
+    getServerEnv("SUPABASE_URL", runtimeEnv),
+    getServerEnv("VITE_SUPABASE_URL", runtimeEnv),
+    getServerEnv("SUPABASE_SECRET_KEY", runtimeEnv),
+  ]);
+  const url = supabaseUrl || viteSupabaseUrl;
+  if (!url || !secretKey) {
+    console.error("Supabase não configurado para corrigir o nome do certificado.");
+    return jsonResponse({ error: "Supabase administrativo não está configurado." }, 500);
+  }
+
+  const baseUrl = url.replace(/\/+$/, "");
+  const headers = {
+    apikey: secretKey,
+    authorization: `Bearer ${secretKey}`,
+    "content-type": "application/json",
+  };
+  let usuario: JsonRecord | undefined;
+
+  try {
+    for (let page = 1; page <= 100; page += 1) {
+      const listaResponse = await fetch(
+        `${baseUrl}/auth/v1/admin/users?page=${page}&per_page=1000`,
+        { headers },
+      );
+      if (!listaResponse.ok) {
+        console.error("A API Admin do Supabase não listou usuários.", listaResponse.status);
+        return jsonResponse({ error: "Não foi possível localizar o aluno no Supabase." }, 502);
+      }
+
+      const lista: unknown = await listaResponse.json();
+      if (!isRecord(lista) || !Array.isArray(lista["users"])) {
+        console.error("A API Admin do Supabase retornou uma lista de usuários inválida.");
+        return jsonResponse({ error: "Resposta inválida ao localizar o aluno." }, 502);
+      }
+
+      const usuarios = lista["users"].filter(
+        (item): item is JsonRecord =>
+          isRecord(item) && typeof item["id"] === "string" && typeof item["email"] === "string",
+      );
+      usuario = usuarios.find(
+        (item) => typeof item["email"] === "string" && item["email"].toLowerCase() === email,
+      );
+      if (usuario || usuarios.length < 1000) break;
+    }
+
+    if (!usuario || typeof usuario["id"] !== "string") {
+      return jsonResponse({ error: "Não foi encontrado um usuário com esse e-mail." }, 404);
+    }
+
+    const metadata = isRecord(usuario["user_metadata"]) ? usuario["user_metadata"] : {};
+    const atualizarResponse = await fetch(
+      `${baseUrl}/auth/v1/admin/users/${encodeURIComponent(usuario["id"])}`,
+      {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          user_metadata: {
+            ...metadata,
+            full_name: nome,
+            nome_certificado: nome,
+            nome_confirmado: true,
+          },
+        }),
+      },
+    );
+    if (!atualizarResponse.ok) {
+      console.error("A API Admin do Supabase não atualizou o nome do aluno.", {
+        status: atualizarResponse.status,
+        response: await atualizarResponse.text(),
+      });
+      return jsonResponse({ error: "O Supabase não conseguiu atualizar o nome do aluno." }, 502);
+    }
+  } catch (error) {
+    console.error("Falha ao corrigir o nome do certificado no Supabase.", error);
+    return jsonResponse({ error: "Não foi possível concluir a correção do nome." }, 502);
+  }
+
+  return jsonResponse({ atualizado: true, email, nome });
+}
+
 export async function handleAdminApi(
   request: Request,
   runtimeEnv: unknown,
@@ -350,19 +452,21 @@ export async function handleAdminApi(
 
   const isMatriculasPath = url.pathname === "/api/admin/matriculas";
   const isCursosConfigPath = url.pathname === "/api/admin/cursos-config";
-  if (!isMatriculasPath && !isCursosConfigPath) return null;
+  const isCorrecaoNomePath = url.pathname === "/api/admin/aluno-nome";
+  if (!isMatriculasPath && !isCursosConfigPath && !isCorrecaoNomePath) return null;
 
   if (
     (isMatriculasPath &&
       request.method !== "GET" &&
       request.method !== "POST" &&
       request.method !== "DELETE") ||
-    (isCursosConfigPath && request.method !== "GET" && request.method !== "PUT")
+    (isCursosConfigPath && request.method !== "GET" && request.method !== "PUT") ||
+    (isCorrecaoNomePath && request.method !== "POST")
   ) {
     return new Response(null, {
       status: 405,
       headers: {
-        allow: isMatriculasPath ? "GET, POST, DELETE" : "GET, PUT",
+        allow: isMatriculasPath ? "GET, POST, DELETE" : isCursosConfigPath ? "GET, PUT" : "POST",
         "cache-control": "no-store",
       },
     });
@@ -377,6 +481,7 @@ export async function handleAdminApi(
       if (request.method === "POST") return await liberarAcesso(request, auth.admin);
       return await revogarAcesso(request, auth.admin);
     }
+    if (isCorrecaoNomePath) return await corrigirNomeCertificado(request, runtimeEnv);
     if (request.method === "GET") return await listarConfiguracoesAdmin(auth.admin);
     return await salvarConfiguracaoAdmin(request, auth.admin);
   } catch (error) {

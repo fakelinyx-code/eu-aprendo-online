@@ -115,6 +115,142 @@ describe("API administrativa de matrículas", () => {
     expect(admin.from).toHaveBeenCalledWith("matriculas");
   });
 
+  it("corrige o nome no Auth preservando os metadados existentes", async () => {
+    mocks.email = "bruno1wesley@gmail.com";
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            users: [
+              {
+                id: "student-1",
+                email: "student@example.com",
+                user_metadata: { apelido: "Mari", outra_preferencia: true },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "student-1" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    criarAdminFake();
+
+    try {
+      const result = await handleAdminApi(
+        new Request("https://cursos.example/api/admin/aluno-nome", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer valid-user-token",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            email: "  STUDENT@example.com ",
+            nome: "  Maria   da Silva Santos  ",
+          }),
+        }),
+        {
+          VITE_SUPABASE_URL: "https://project.supabase.co",
+          SUPABASE_SECRET_KEY: "server-secret",
+        },
+      );
+
+      expect(result?.status).toBe(200);
+      expect(await result?.json()).toEqual({
+        atualizado: true,
+        email: "student@example.com",
+        nome: "Maria da Silva Santos",
+      });
+      const expectedBaseUrl = (
+        process.env["SUPABASE_URL"] ||
+        process.env["VITE_SUPABASE_URL"] ||
+        "https://project.supabase.co"
+      ).replace(/\/+$/, "");
+      expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+        `${expectedBaseUrl}/auth/v1/admin/users?page=1&per_page=1000`,
+      );
+      const updateRequest = fetchMock.mock.calls[1]?.[1] as RequestInit;
+      expect(updateRequest.method).toBe("PUT");
+      const updateHeaders = updateRequest.headers as Record<string, string>;
+      expect(updateHeaders["apikey"]).toBeTruthy();
+      expect(updateHeaders["authorization"]).toBe(`Bearer ${updateHeaders["apikey"]}`);
+      expect(JSON.parse(String(updateRequest.body))).toEqual({
+        user_metadata: {
+          apelido: "Mari",
+          outra_preferencia: true,
+          full_name: "Maria da Silva Santos",
+          nome_certificado: "Maria da Silva Santos",
+          nome_confirmado: true,
+        },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("retorna 404 quando o e-mail não pertence a um usuário do Auth", async () => {
+    mocks.email = "bruno1wesley@gmail.com";
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ users: [{ id: "other", email: "other@example.com" }] }), {
+        status: 200,
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    criarAdminFake();
+
+    try {
+      const result = await handleAdminApi(
+        new Request("https://cursos.example/api/admin/aluno-nome", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer valid-user-token",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ email: "missing@example.com", nome: "Maria Silva" }),
+        }),
+        {
+          VITE_SUPABASE_URL: "https://project.supabase.co",
+          SUPABASE_SECRET_KEY: "server-secret",
+        },
+      );
+
+      expect(result?.status).toBe(404);
+      expect(await result?.json()).toEqual({
+        error: "Não foi encontrado um usuário com esse e-mail.",
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("nega a correção de nomes a usuários autenticados que não são administradores", async () => {
+    mocks.email = "student@example.com";
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    criarAdminFake();
+
+    try {
+      const result = await handleAdminApi(
+        new Request("https://cursos.example/api/admin/aluno-nome", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer valid-user-token",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ email: "student@example.com", nome: "Maria Silva" }),
+        }),
+        {},
+      );
+
+      expect(result?.status).toBe(403);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("lista e salva os preços com autorização administrativa", async () => {
     mocks.email = "bruno1wesley@gmail.com";
     const { admin, query } = criarAdminFake();

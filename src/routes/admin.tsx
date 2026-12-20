@@ -74,6 +74,7 @@ function PainelAdmin() {
     revogarAcesso,
     listarConfiguracoesPreco,
     salvarConfiguracaoPreco,
+    corrigirNomeCertificadoAluno,
   } = usePortal();
   const navegar = useNavigate();
   const autorizado = Boolean(authUserId && emailEhAdmin(authEmail));
@@ -90,6 +91,9 @@ function PainelAdmin() {
   const [emailLiberacao, setEmailLiberacao] = useState("");
   const [cursoLiberacao, setCursoLiberacao] = useState("");
   const [liberandoAcesso, setLiberandoAcesso] = useState(false);
+  const [emailCorrecaoNome, setEmailCorrecaoNome] = useState("");
+  const [novoNomeCertificado, setNovoNomeCertificado] = useState("");
+  const [salvandoNomeCertificado, setSalvandoNomeCertificado] = useState(false);
   const [matriculasRecentes, setMatriculasRecentes] = useState<MatriculaPagamento[] | null>(null);
   const [carregandoRecentes, setCarregandoRecentes] = useState(false);
   const arquivo = useRef<HTMLInputElement>(null);
@@ -244,6 +248,29 @@ function PainelAdmin() {
     }
   }
 
+  async function submeterCorrecaoNome(evento: FormEvent<HTMLFormElement>) {
+    evento.preventDefault();
+    const email = emailCorrecaoNome.trim().toLowerCase();
+    const nome = novoNomeCertificado.trim().replace(/\s+/g, " ");
+    if (!email || nome.length < 3) {
+      toast.error("Informe um e-mail válido e o nome completo.");
+      return;
+    }
+
+    setSalvandoNomeCertificado(true);
+    try {
+      await corrigirNomeCertificadoAluno(email, nome);
+      setEmailCorrecaoNome("");
+      setNovoNomeCertificado("");
+      toast.success(`Nome do certificado atualizado para ${email}.`);
+    } catch (error) {
+      const mensagem = error instanceof Error ? error.message : "Erro desconhecido.";
+      toast.error(`Não foi possível atualizar o nome: ${mensagem}`);
+    } finally {
+      setSalvandoNomeCertificado(false);
+    }
+  }
+
   async function revogarMatricula(matricula: MatriculaPagamento) {
     try {
       await revogarAcesso(matricula.id);
@@ -282,6 +309,43 @@ function PainelAdmin() {
         Gerencie o catálogo. Tudo fica salvo neste navegador; use o backup para levar os dados a
         outro aparelho.
       </p>
+
+      <section className="mt-8 rounded-2xl border bg-card p-5">
+        <h2 className="text-2xl font-semibold">Corrigir Nome no Certificado de Aluno</h2>
+        <p className="mt-2 text-sm text-muted-foreground">
+          Corrija o nome confirmado de um aluno. A alteração será aplicada ao próximo acesso e aos
+          certificados emitidos depois da atualização.
+        </p>
+        <form
+          className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
+          onSubmit={(evento) => void submeterCorrecaoNome(evento)}
+        >
+          <Input
+            type="email"
+            autoComplete="email"
+            value={emailCorrecaoNome}
+            onChange={(evento) => setEmailCorrecaoNome(evento.target.value)}
+            placeholder="aluno@email.com"
+            aria-label="E-mail do aluno para corrigir o nome"
+            required
+            disabled={salvandoNomeCertificado}
+          />
+          <Input
+            type="text"
+            autoComplete="name"
+            maxLength={120}
+            value={novoNomeCertificado}
+            onChange={(evento) => setNovoNomeCertificado(evento.target.value)}
+            placeholder="Maria da Silva Santos"
+            aria-label="Novo nome completo para o certificado"
+            required
+            disabled={salvandoNomeCertificado}
+          />
+          <Button type="submit" disabled={salvandoNomeCertificado}>
+            {salvandoNomeCertificado ? "Atualizando…" : "Atualizar Nome do Certificado"}
+          </Button>
+        </form>
+      </section>
 
       <section className="mt-8 rounded-2xl border bg-card p-5">
         <h2 className="text-2xl font-semibold">Consultar matrículas e recibos</h2>

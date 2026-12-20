@@ -35,10 +35,12 @@ export async function getServerEnv(key: string, runtimeEnv?: unknown): Promise<s
 }
 
 export async function createSupabaseAdmin(runtimeEnv?: unknown) {
-  const [url, secretKey] = await Promise.all([
+  const [supabaseUrl, viteSupabaseUrl, secretKey] = await Promise.all([
+    getServerEnv("SUPABASE_URL", runtimeEnv),
     getServerEnv("VITE_SUPABASE_URL", runtimeEnv),
     getServerEnv("SUPABASE_SECRET_KEY", runtimeEnv),
   ]);
+  const url = supabaseUrl || viteSupabaseUrl;
   if (!url || !secretKey) {
     throw new Error("Supabase administrativo não configurado no ambiente do servidor.");
   }

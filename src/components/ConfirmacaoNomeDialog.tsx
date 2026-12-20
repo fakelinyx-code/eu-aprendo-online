@@ -15,19 +15,11 @@ import { Label } from "@/components/ui/label";
 import { usePortal } from "@/store/portal";
 
 export function ConfirmacaoNomeDialog() {
-  const {
-    authUserId,
-    nomeCertificado,
-    nomeConfirmado,
-    confirmarNomeCertificado,
-    cancelarEdicaoNomeCertificado,
-    edicaoNomeAberta,
-  } = usePortal();
+  const { authUserId, nomeCertificado, nomeConfirmado, confirmarNomeCertificado } = usePortal();
   const [nome, setNome] = useState(nomeCertificado);
   const [erro, setErro] = useState("");
   const [salvando, setSalvando] = useState(false);
-  const obrigatoria = !nomeConfirmado;
-  const aberta = Boolean(authUserId && (obrigatoria || edicaoNomeAberta));
+  const aberta = Boolean(authUserId && !nomeConfirmado);
 
   useEffect(() => {
     if (aberta) {
@@ -47,9 +39,7 @@ export function ConfirmacaoNomeDialog() {
     setErro("");
     try {
       await confirmarNomeCertificado(nome);
-      toast.success(
-        obrigatoria ? "Nome confirmado para o certificado." : "Nome do certificado atualizado.",
-      );
+      toast.success("Nome confirmado para o certificado.");
     } catch (error) {
       setErro(error instanceof Error ? error.message : "Não foi possível salvar seu nome.");
     } finally {
@@ -58,14 +48,9 @@ export function ConfirmacaoNomeDialog() {
   }
 
   return (
-    <Dialog
-      open={aberta}
-      onOpenChange={(open) => {
-        if (!open && !obrigatoria) cancelarEdicaoNomeCertificado();
-      }}
-    >
+    <Dialog open={aberta}>
       <DialogContent
-        className={`nome-certificado-dialog sm:max-w-lg ${obrigatoria ? "[&>button]:hidden" : ""}`}
+        className="nome-certificado-dialog sm:max-w-lg [&>button]:hidden"
         aria-describedby="nome-certificado-descricao"
       >
         <DialogHeader>
@@ -116,16 +101,6 @@ export function ConfirmacaoNomeDialog() {
           )}
 
           <DialogFooter className="gap-2">
-            {!obrigatoria && (
-              <Button
-                type="button"
-                variant="outline"
-                onClick={cancelarEdicaoNomeCertificado}
-                disabled={salvando}
-              >
-                Cancelar
-              </Button>
-            )}
             <Button type="submit" disabled={salvando}>
               <i className="fa-solid fa-check" aria-hidden="true" />
               {salvando ? "Salvando…" : "Confirmar Nome e Continuar"}

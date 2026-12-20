@@ -34,7 +34,6 @@ function AreaDoAluno() {
     pronto,
     authErro,
     abrirLogin,
-    editarNomeCertificado,
   } = usePortal();
   const meus = cursos.filter((curso) => matriculas[curso.id]);
 
@@ -50,21 +49,16 @@ function AreaDoAluno() {
           "Confirme seu e-mail para acessar suas matrículas e certificados."
         )}
       </p>
-      {authUserId && (
-        <Button
-          type="button"
-          variant="outline"
-          className="mt-4"
-          onClick={editarNomeCertificado}
-          aria-label={
-            nomeCertificado
-              ? `Editar nome do certificado: ${nomeCertificado}`
-              : "Editar nome do certificado"
-          }
-        >
-          <i className="fa-solid fa-pen-to-square" aria-hidden="true" />
-          Editar nome do certificado
-        </Button>
+      {authUserId && nomeCertificado && (
+        <div className="mt-4 rounded-xl border bg-card px-4 py-3">
+          <p className="text-sm">
+            <span className="font-semibold">Nome confirmado para o certificado:</span>{" "}
+            {nomeCertificado}
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Caso haja algum erro de digitação no seu nome, solicite a correção ao suporte.
+          </p>
+        </div>
       )}
       {!aluno && pronto && (
         <Button className="mt-4" onClick={abrirLogin}>
