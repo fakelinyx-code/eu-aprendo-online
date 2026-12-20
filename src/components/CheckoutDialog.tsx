@@ -27,6 +27,7 @@ export function CheckoutDialog({ curso, onFechar, onConfirmar }: Props) {
 
   if (!curso) return null;
   const cursoAtual = curso;
+  const gratuito = cursoAtual.gratuito === true || cursoAtual.preco <= 0;
 
   async function iniciarCheckout() {
     setCarregando(true);
@@ -54,8 +55,9 @@ export function CheckoutDialog({ curso, onFechar, onConfirmar }: Props) {
         <DialogHeader>
           <DialogTitle className="text-2xl">Finalizar matrícula</DialogTitle>
           <DialogDescription>
-            Você será redirecionado ao Checkout Pro do Mercado Pago. O curso só será liberado após a
-            confirmação do pagamento.
+            {gratuito
+              ? "Este curso está gratuito. Confirme sua matrícula para liberar o acesso."
+              : "Você será redirecionado ao Checkout Pro do Mercado Pago. O curso só será liberado após a confirmação do pagamento."}
           </DialogDescription>
         </DialogHeader>
 
@@ -67,7 +69,7 @@ export function CheckoutDialog({ curso, onFechar, onConfirmar }: Props) {
             </p>
           </div>
           <p className="font-display text-2xl font-semibold text-primary">
-            {formatarPreco(cursoAtual.preco)}
+            {gratuito ? "Gratuito" : formatarPreco(cursoAtual.preco)}
           </p>
         </div>
 
@@ -83,8 +85,14 @@ export function CheckoutDialog({ curso, onFechar, onConfirmar }: Props) {
           onClick={() => void iniciarCheckout()}
           disabled={carregando}
         >
-          <i className="fa-solid fa-lock" aria-hidden="true" />
-          {carregando ? "Conectando ao Mercado Pago…" : "Ir para pagamento seguro"}
+          <i className={gratuito ? "fa-solid fa-check" : "fa-solid fa-lock"} aria-hidden="true" />
+          {carregando
+            ? gratuito
+              ? "Confirmando matrícula…"
+              : "Conectando ao Mercado Pago…"
+            : gratuito
+              ? "Confirmar matrícula gratuita"
+              : "Ir para pagamento seguro"}
         </Button>
       </DialogContent>
     </Dialog>

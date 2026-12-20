@@ -1,5 +1,6 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 
 import { CheckoutDialog } from "@/components/CheckoutDialog";
 import { filtrarCursos, montarBusca, type Busca } from "@/data/busca";
@@ -66,6 +67,7 @@ interface CartaoProps {
 }
 
 function Cartao({ curso, matriculado, premium, onComprar }: CartaoProps) {
+  const gratuito = curso.gratuito === true || curso.preco <= 0;
   const aulas = curso.grade.filter(
     (etapa) => etapa.tipo === "aula" && etapa.modulo !== "Introdução",
   ).length;
@@ -115,7 +117,7 @@ function Cartao({ curso, matriculado, premium, onComprar }: CartaoProps) {
         </p>
         <div className="mt-auto grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 pt-2">
           <b className={cn("text-2xl font-extrabold", premium ? "text-gold" : "text-price")}>
-            {formatarPreco(curso.preco)}
+            {gratuito ? "Gratuito" : formatarPreco(curso.preco)}
           </b>
           {matriculado ? (
             <Link to="/curso/$cursoId" params={{ cursoId: curso.id }} className={botaoContorno}>
@@ -123,7 +125,7 @@ function Cartao({ curso, matriculado, premium, onComprar }: CartaoProps) {
             </Link>
           ) : (
             <button type="button" className={botaoCta} onClick={onComprar}>
-              Matricular-se
+              {gratuito ? "Matricular-se grátis" : "Matricular-se"}
             </button>
           )}
         </div>
@@ -133,7 +135,15 @@ function Cartao({ curso, matriculado, premium, onComprar }: CartaoProps) {
 }
 
 function Vitrine() {
-  const { cursos, matriculas, authUserId, abrirLogin, loginAberto } = usePortal();
+  const {
+    cursos,
+    matriculas,
+    authUserId,
+    abrirLogin,
+    loginAberto,
+    refrescarMatriculas,
+    configuracaoPrecosErro,
+  } = usePortal();
   const busca = Route.useSearch();
   const navegarAqui = Route.useNavigate();
   const [checkout, setCheckout] = useState<Curso | null>(null);
@@ -141,6 +151,13 @@ function Vitrine() {
 
   const visiveis = useMemo(() => filtrarCursos(cursos, busca), [cursos, busca]);
   const menorPreco = useMemo(() => Math.min(...cursos.map((c) => c.preco)), [cursos]);
+  const existemGratuitos = cursos.some((curso) => curso.gratuito || curso.preco <= 0);
+  const menorPrecoPago = useMemo(() => {
+    const precosPagos = cursos
+      .filter((curso) => !curso.gratuito && curso.preco > 0)
+      .map((curso) => curso.preco);
+    return precosPagos.length > 0 ? Math.min(...precosPagos) : null;
+  }, [cursos]);
 
   // Quem clicou em "Matricular-se" sem estar identificado segue para o pagamento logo após se identificar.
   useEffect(() => {
@@ -191,6 +208,12 @@ function Vitrine() {
           : "Não foi possível iniciar o pagamento.",
       );
     }
+    if (record["matricula_gratuita"] === true) {
+      await refrescarMatriculas();
+      setCheckout(null);
+      toast.success("Matrícula gratuita confirmada. O curso já está liberado para sua conta.");
+      return;
+    }
     const initPoint = record["init_point"];
     if (typeof initPoint !== "string")
       throw new Error("O Mercado Pago não retornou o endereço do checkout.");
@@ -215,9 +238,20 @@ function Vitrine() {
             Aprenda uma profissão no seu ritmo e cabendo no seu bolso
           </h1>
           <p className="mt-3.5 max-w-xl text-lg text-primary-foreground/90">
-            {cursos.length > 0 ? `Cursos a partir de ${formatarPreco(menorPreco)}. ` : ""}
+            {cursos.length > 0
+              ? existemGratuitos
+                ? menorPrecoPago === null
+                  ? "Cursos gratuitos. "
+                  : `Cursos gratuitos e pagos a partir de ${formatarPreco(menorPrecoPago)}. `
+                : `Cursos a partir de ${formatarPreco(menorPreco)}. `
+              : ""}
             Aulas diretas, exercícios corrigidos na hora, prova final e certificado.
           </p>
+          {configuracaoPrecosErro && (
+            <p role="alert" className="mt-3 text-sm font-semibold text-accent">
+              Não foi possível atualizar os preços. Os valores exibidos podem estar desatualizados.
+            </p>
+          )}
           <a href="#catalogo" className={cn(botaoCta, "mt-6 px-5 py-2.5 text-base")}>
             Ver cursos de entrada
           </a>

@@ -1,6 +1,6 @@
 import { catalogoInicial } from "@/data/catalogo";
 import { gerarCodigoRecibo, type MatriculaPagamento } from "@/data/recibo";
-import { createSupabaseAdmin, readServerEnv } from "@/lib/supabaseAdmin";
+import { createSupabaseAdmin, getServerEnv } from "@/lib/supabaseAdmin";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -22,13 +22,22 @@ function apiError(message: string, status: number): Response {
   return jsonResponse({ error: message }, status);
 }
 
-function paymentToken(runtimeEnv: unknown): string | undefined {
-  return readServerEnv("MP_ACCESS_TOKEN", runtimeEnv);
+function paymentToken(runtimeEnv: unknown): Promise<string | undefined> {
+  return getServerEnv("MP_ACCESS_TOKEN", runtimeEnv);
 }
 
-function originFor(request: Request, runtimeEnv: unknown): string {
-  const configuredUrl = readServerEnv("APP_URL", runtimeEnv);
-  return configuredUrl ? new URL(configuredUrl).origin : new URL(request.url).origin;
+async function originFor(request: Request, runtimeEnv: unknown): Promise<string> {
+  const configuredUrl = await getServerEnv("APP_URL", runtimeEnv);
+  const requestOrigin = new URL(request.url).origin;
+  if (!configuredUrl) return requestOrigin;
+
+  try {
+    const url = new URL(configuredUrl);
+    if (url.protocol === "https:" || url.protocol === "http:") return url.origin;
+  } catch {
+    // Invalid deployment config falls back to the current request origin.
+  }
+  return requestOrigin;
 }
 
 function escapeHtml(value: string): string {
@@ -49,11 +58,12 @@ async function enviarEmailsDoRecibo(
   cursoTitulo: string,
   runtimeEnv: unknown,
 ): Promise<void> {
-  const apiKey = readServerEnv("RESEND_API_KEY", runtimeEnv);
+  const apiKey = await getServerEnv("RESEND_API_KEY", runtimeEnv);
   if (!apiKey) throw new Error("RESEND_API_KEY não configurada no ambiente do servidor.");
 
   const from =
-    readServerEnv("RESEND_FROM_EMAIL", runtimeEnv) ?? "EuAprendoOnline <onboarding@resend.dev>";
+    (await getServerEnv("RESEND_FROM_EMAIL", runtimeEnv)) ??
+    "EuAprendoOnline <onboarding@resend.dev>";
   const pagamentoId = matricula.mp_payment_id;
   if (!pagamentoId) throw new Error("Matrícula aprovada sem ID de pagamento Mercado Pago.");
 
@@ -140,16 +150,13 @@ async function checkout(request: Request, runtimeEnv: unknown): Promise<Response
   const curso = catalogoInicial().find((item) => item.id === body["cursoId"]);
   if (!curso) return apiError("Curso não encontrado no catálogo.", 404);
 
-  const token = paymentToken(runtimeEnv);
-  if (!token) return apiError("Mercado Pago não configurado no servidor.", 500);
-
   const authorization = request.headers.get("authorization") ?? "";
   const accessToken = /^Bearer\s+(.+)$/i.exec(authorization)?.[1];
   if (!accessToken) return apiError("Autenticação obrigatória.", 401);
 
   let admin;
   try {
-    admin = createSupabaseAdmin(runtimeEnv);
+    admin = await createSupabaseAdmin(runtimeEnv);
   } catch (error) {
     console.error("Supabase administrativo indisponível para checkout.", error);
     return apiError("Supabase não configurado corretamente no servidor.", 500);
@@ -173,13 +180,64 @@ async function checkout(request: Request, runtimeEnv: unknown): Promise<Response
     return apiError("Este curso já está liberado para sua conta.", 409);
   }
 
+  const { data: configCurso, error: configError } = await admin
+    .from("cursos_config")
+    .select("preco,gratuito")
+    .eq("curso_id", curso.id)
+    .maybeSingle();
+  if (configError) {
+    console.error("Não foi possível consultar a configuração de preço do curso.", configError);
+    return apiError("Não foi possível validar o preço atual do curso.", 502);
+  }
+  if (
+    configCurso !== null &&
+    (typeof configCurso.preco !== "number" ||
+      !Number.isFinite(configCurso.preco) ||
+      configCurso.preco < 0 ||
+      typeof configCurso.gratuito !== "boolean")
+  ) {
+    console.error("A configuração de preço do curso contém dados inválidos.");
+    return apiError("A configuração de preço do curso é inválida.", 502);
+  }
+
+  const preco = Number(configCurso?.preco ?? curso.preco);
+  if (!Number.isFinite(preco) || preco < 0) {
+    console.error("O preço do curso não é um número válido.");
+    return apiError("O preço deste curso está inválido. Contate o suporte.", 502);
+  }
+  const gratuito = configCurso?.gratuito === true || preco <= 0;
+  if (gratuito) {
+    const { error: matriculaGratisError } = await admin.from("matriculas").upsert(
+      {
+        user_id: user.id,
+        user_email: user.email,
+        curso_id: curso.id,
+        status: "pago",
+        valor: 0,
+        mp_payment_id: null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "user_id,curso_id" },
+    );
+    if (matriculaGratisError) {
+      console.error("Não foi possível registrar a matrícula gratuita.", matriculaGratisError);
+      return apiError("Não foi possível confirmar a matrícula gratuita.", 502);
+    }
+
+    return jsonResponse({ matricula_gratuita: true });
+  }
+
+  const token = await paymentToken(runtimeEnv);
+  if (!token) return apiError("Mercado Pago não configurado no servidor.", 500);
+  if (preco <= 0) return apiError("O preço do curso precisa ser maior que zero.", 400);
+
   const { error: matriculaError } = await admin.from("matriculas").upsert(
     {
       user_id: user.id,
       user_email: user.email,
       curso_id: curso.id,
       status: "pendente",
-      valor: curso.preco,
+      valor: preco,
       mp_payment_id: null,
       updated_at: new Date().toISOString(),
     },
@@ -192,39 +250,46 @@ async function checkout(request: Request, runtimeEnv: unknown): Promise<Response
 
   let origin: string;
   try {
-    origin = originFor(request, runtimeEnv);
+    origin = await originFor(request, runtimeEnv);
   } catch (error) {
     console.error("APP_URL inválida para o checkout.", error);
     return apiError("A URL pública do aplicativo não está configurada corretamente.", 500);
   }
 
-  const preferenceResponse = await fetch("https://api.mercadopago.com/checkout/preferences", {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${token}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      items: [
-        {
-          id: curso.id,
-          title: curso.titulo,
-          quantity: 1,
-          currency_id: "BRL",
-          unit_price: curso.preco,
-        },
-      ],
-      payer: { email: user.email },
-      external_reference: `${user.id}:${curso.id}`,
-      notification_url: `${origin}/api/webhooks/mercadopago`,
-      back_urls: {
-        success: `${origin}/?pagamento=sucesso&curso=${encodeURIComponent(curso.id)}`,
-        pending: `${origin}/?pagamento=pendente&curso=${encodeURIComponent(curso.id)}`,
-        failure: `${origin}/?pagamento=erro&curso=${encodeURIComponent(curso.id)}`,
+  let preferenceResponse: Response;
+  try {
+    preferenceResponse = await fetch("https://api.mercadopago.com/checkout/preferences", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
       },
-      auto_return: "approved",
-    }),
-  });
+      body: JSON.stringify({
+        items: [
+          {
+            id: curso.id,
+            title: curso.titulo,
+            quantity: 1,
+            currency_id: "BRL",
+            unit_price: Number(preco),
+          },
+        ],
+        payer: { email: user.email },
+        external_reference: `${user.id}:${curso.id}`,
+        metadata: { curso_id: curso.id, email: user.email },
+        notification_url: `${origin}/api/webhooks/mercadopago`,
+        back_urls: {
+          success: `${origin}/?pagamento=sucesso&curso=${encodeURIComponent(curso.id)}`,
+          pending: `${origin}/?pagamento=pendente&curso=${encodeURIComponent(curso.id)}`,
+          failure: `${origin}/?pagamento=erro&curso=${encodeURIComponent(curso.id)}`,
+        },
+        auto_return: "approved",
+      }),
+    });
+  } catch (error) {
+    console.error("Falha de rede ao criar preferência no Mercado Pago.", error);
+    return apiError("Não foi possível conectar ao Mercado Pago. Tente novamente.", 502);
+  }
 
   let preference: unknown;
   try {
@@ -234,8 +299,24 @@ async function checkout(request: Request, runtimeEnv: unknown): Promise<Response
   }
 
   if (!preferenceResponse.ok) {
-    console.error("Mercado Pago recusou a criação da preferência.", preferenceResponse.status);
-    return apiError("Não foi possível iniciar o pagamento no Mercado Pago.", 502);
+    const detalhes =
+      typeof preference === "object" && preference !== null
+        ? preference
+        : { resposta: await preferenceResponse.text().catch(() => "Resposta não JSON") };
+    console.error(
+      "Mercado Pago recusou a criação da preferência.",
+      preferenceResponse.status,
+      detalhes,
+    );
+    const mensagem =
+      isRecord(preference) &&
+      (typeof preference["message"] === "string" || typeof preference["error"] === "string")
+        ? String(preference["message"] ?? preference["error"]).slice(0, 240)
+        : "Revise os dados de pagamento e tente novamente.";
+    return apiError(
+      `O Mercado Pago não aceitou o pagamento (HTTP ${preferenceResponse.status}): ${mensagem}`,
+      502,
+    );
   }
 
   if (!isRecord(preference) || typeof preference["init_point"] !== "string") {
@@ -261,7 +342,8 @@ function extractPaymentId(url: URL, payload: unknown): string | undefined {
   const isPaymentEvent =
     bodyType === "payment" ||
     (typeof action === "string" && action.startsWith("payment.")) ||
-    dataRecord?.["type"] === "payment";
+    dataRecord?.["type"] === "payment" ||
+    (dataRecord !== undefined && bodyType === undefined && action === undefined);
   if (!isPaymentEvent || !dataRecord) return undefined;
 
   const id = dataRecord["id"];
@@ -279,7 +361,7 @@ async function webhook(request: Request, runtimeEnv: unknown): Promise<Response>
   const paymentId = extractPaymentId(new URL(request.url), payload);
   if (!paymentId) return jsonResponse({ received: true });
 
-  const token = paymentToken(runtimeEnv);
+  const token = await paymentToken(runtimeEnv);
   if (!token) return apiError("Mercado Pago não configurado no servidor.", 500);
 
   const paymentResponse = await fetch(
@@ -321,17 +403,40 @@ async function webhook(request: Request, runtimeEnv: unknown): Promise<Response>
 
   const [userId, cursoId] = referenceParts;
   const curso = catalogoInicial().find((item) => item.id === cursoId);
-  if (!curso || Math.round(amount * 100) !== Math.round(curso.preco * 100)) {
-    console.error("Pagamento aprovado não corresponde ao preço oficial do curso.");
+  if (!curso) {
+    console.error("Pagamento aprovado referencia um curso inexistente.");
     return jsonResponse({ received: true });
   }
 
   let admin;
   try {
-    admin = createSupabaseAdmin(runtimeEnv);
+    admin = await createSupabaseAdmin(runtimeEnv);
   } catch (error) {
     console.error("Supabase administrativo indisponível para o webhook.", error);
     return apiError("Supabase não configurado corretamente no servidor.", 500);
+  }
+
+  const { data: matriculaPendente, error: consultaMatriculaError } = await admin
+    .from("matriculas")
+    .select("valor")
+    .eq("user_id", userId)
+    .eq("curso_id", cursoId)
+    .eq("status", "pendente")
+    .maybeSingle();
+  if (consultaMatriculaError) {
+    console.error(
+      "Não foi possível validar o valor pendente da matrícula.",
+      consultaMatriculaError,
+    );
+    return apiError("Não foi possível validar o valor do pagamento.", 502);
+  }
+  if (!matriculaPendente) return jsonResponse({ received: true });
+  if (
+    typeof matriculaPendente.valor !== "number" ||
+    Math.round(amount * 100) !== Math.round(matriculaPendente.valor * 100)
+  ) {
+    console.error("Pagamento aprovado não corresponde ao valor registrado para a matrícula.");
+    return jsonResponse({ received: true });
   }
 
   const { data: matriculasAtualizadas, error: matriculaError } = await admin

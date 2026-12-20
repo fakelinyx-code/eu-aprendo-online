@@ -17,6 +17,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { emailEhAdmin } from "@/data/adminAuth";
+import type { ConfiguracaoPrecoAdmin } from "@/data/cursoConfig";
 import { deliverFile } from "@/data/download";
 import { gerarCodigoRecibo } from "@/data/recibo";
 import { formatarPreco } from "@/data/regras";
@@ -52,6 +53,10 @@ interface Confirmacao {
   acao: () => void;
 }
 
+interface EdicaoPrecoCurso extends ConfiguracaoPrecoAdmin {
+  precoTexto: string;
+}
+
 function PainelAdmin() {
   const {
     cursos,
@@ -64,6 +69,11 @@ function PainelAdmin() {
     exportarBackup,
     importarBackup,
     buscarMatriculas,
+    listarMatriculasRecentes,
+    liberarAcesso,
+    revogarAcesso,
+    listarConfiguracoesPreco,
+    salvarConfiguracaoPreco,
   } = usePortal();
   const navegar = useNavigate();
   const autorizado = Boolean(authUserId && emailEhAdmin(authEmail));
@@ -74,6 +84,14 @@ function PainelAdmin() {
     null,
   );
   const [buscandoMatriculas, setBuscandoMatriculas] = useState(false);
+  const [precosCursos, setPrecosCursos] = useState<EdicaoPrecoCurso[] | null>(null);
+  const [carregandoPrecos, setCarregandoPrecos] = useState(false);
+  const [salvandoPreco, setSalvandoPreco] = useState<string | null>(null);
+  const [emailLiberacao, setEmailLiberacao] = useState("");
+  const [cursoLiberacao, setCursoLiberacao] = useState("");
+  const [liberandoAcesso, setLiberandoAcesso] = useState(false);
+  const [matriculasRecentes, setMatriculasRecentes] = useState<MatriculaPagamento[] | null>(null);
+  const [carregandoRecentes, setCarregandoRecentes] = useState(false);
   const arquivo = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -81,6 +99,56 @@ function PainelAdmin() {
       void navegar({ to: "/", replace: true });
     }
   }, [autorizado, navegar, pronto]);
+
+  useEffect(() => {
+    if (!pronto || !autorizado) return;
+    let ativo = true;
+    setCarregandoPrecos(true);
+    void listarConfiguracoesPreco()
+      .then((cursosConfig) => {
+        if (ativo) {
+          setPrecosCursos(
+            cursosConfig.map((curso) => ({ ...curso, precoTexto: String(curso.preco) })),
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        if (ativo) {
+          const mensagem = error instanceof Error ? error.message : "Erro desconhecido.";
+          toast.error(`Não foi possível carregar os preços: ${mensagem}`);
+        }
+      })
+      .finally(() => {
+        if (ativo) setCarregandoPrecos(false);
+      });
+
+    return () => {
+      ativo = false;
+    };
+  }, [autorizado, listarConfiguracoesPreco, pronto]);
+
+  useEffect(() => {
+    if (!pronto || !autorizado) return;
+    let ativo = true;
+    setCarregandoRecentes(true);
+    void listarMatriculasRecentes()
+      .then((matriculas) => {
+        if (ativo) setMatriculasRecentes(matriculas);
+      })
+      .catch((error: unknown) => {
+        if (ativo) {
+          const mensagem = error instanceof Error ? error.message : "Erro desconhecido.";
+          toast.error(`Não foi possível carregar as matrículas recentes: ${mensagem}`);
+        }
+      })
+      .finally(() => {
+        if (ativo) setCarregandoRecentes(false);
+      });
+
+    return () => {
+      ativo = false;
+    };
+  }, [autorizado, listarMatriculasRecentes, pronto]);
 
   function exportar() {
     const blob = new Blob([exportarBackup()], { type: "application/json" });
@@ -114,6 +182,76 @@ function PainelAdmin() {
       toast.error(`Não foi possível consultar as matrículas: ${mensagem}`);
     } finally {
       setBuscandoMatriculas(false);
+    }
+  }
+
+  async function salvarPrecoCurso(curso: EdicaoPrecoCurso) {
+    const preco = Number(curso.precoTexto);
+    if (!Number.isFinite(preco) || preco < 0) {
+      toast.error("Informe um preço válido, igual ou maior que zero.");
+      return;
+    }
+
+    setSalvandoPreco(curso.curso_id);
+    try {
+      const atualizado = await salvarConfiguracaoPreco(curso.curso_id, preco, curso.gratuito);
+      setPrecosCursos(
+        (atuais) =>
+          atuais?.map((item) =>
+            item.curso_id === atualizado.curso_id
+              ? {
+                  ...item,
+                  preco: atualizado.preco,
+                  precoTexto: String(atualizado.preco),
+                  gratuito: atualizado.gratuito,
+                }
+              : item,
+          ) ?? null,
+      );
+      toast.success(`Preço de "${curso.titulo}" salvo.`);
+    } catch (error) {
+      const mensagem = error instanceof Error ? error.message : "Erro desconhecido.";
+      toast.error(`Não foi possível salvar o preço: ${mensagem}`);
+    } finally {
+      setSalvandoPreco(null);
+    }
+  }
+
+  async function submeterLiberacao(evento: FormEvent<HTMLFormElement>) {
+    evento.preventDefault();
+    const email = emailLiberacao.trim().toLowerCase();
+    if (!email || !cursoLiberacao) {
+      toast.error("Informe o e-mail e selecione um curso.");
+      return;
+    }
+
+    setLiberandoAcesso(true);
+    try {
+      const quantidade = await liberarAcesso(email, cursoLiberacao);
+      toast.success(
+        quantidade === 1
+          ? `Acesso liberado para ${email}.`
+          : `Acesso liberado para ${email} em ${quantidade} cursos.`,
+      );
+      setEmailLiberacao("");
+      setCursoLiberacao("");
+      setMatriculasRecentes(await listarMatriculasRecentes());
+    } catch (error) {
+      const mensagem = error instanceof Error ? error.message : "Erro desconhecido.";
+      toast.error(`Não foi possível liberar o acesso: ${mensagem}`);
+    } finally {
+      setLiberandoAcesso(false);
+    }
+  }
+
+  async function revogarMatricula(matricula: MatriculaPagamento) {
+    try {
+      await revogarAcesso(matricula.id);
+      setMatriculasRecentes((atuais) => atuais?.filter((item) => item.id !== matricula.id) ?? null);
+      toast.success(`Acesso removido de ${matricula.user_email}.`);
+    } catch (error) {
+      const mensagem = error instanceof Error ? error.message : "Erro desconhecido.";
+      toast.error(`Não foi possível revogar o acesso: ${mensagem}`);
     }
   }
 
@@ -204,6 +342,171 @@ function PainelAdmin() {
               })}
             </ul>
           ))}
+      </section>
+
+      <section className="mt-8 rounded-2xl border bg-card p-5">
+        <h2 className="text-2xl font-semibold">Liberar acesso manualmente</h2>
+        <p className="mt-2 text-sm text-muted-foreground">
+          Se ainda não houver uma conta com esse e-mail, ela será preparada para o aluno entrar pelo
+          código OTP.
+        </p>
+        <form
+          className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
+          onSubmit={(evento) => void submeterLiberacao(evento)}
+        >
+          <Input
+            type="email"
+            autoComplete="email"
+            value={emailLiberacao}
+            onChange={(evento) => setEmailLiberacao(evento.target.value)}
+            placeholder="aluno@exemplo.com"
+            aria-label="E-mail do aluno para liberar acesso"
+            required
+            disabled={liberandoAcesso}
+          />
+          <select
+            className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+            value={cursoLiberacao}
+            onChange={(evento) => setCursoLiberacao(evento.target.value)}
+            aria-label="Curso para liberar"
+            required
+            disabled={liberandoAcesso}
+          >
+            <option value="" disabled>
+              Selecione um curso
+            </option>
+            <option value="todos">Todos os cursos</option>
+            {cursos.map((curso) => (
+              <option key={curso.id} value={curso.id}>
+                {curso.titulo}
+              </option>
+            ))}
+          </select>
+          <Button type="submit" disabled={liberandoAcesso}>
+            {liberandoAcesso ? "Liberando…" : "Liberar Acesso"}
+          </Button>
+        </form>
+
+        <h3 className="mt-8 text-lg font-semibold">Matrículas ativas recentes</h3>
+        {carregandoRecentes ? (
+          <p className="mt-3 text-sm text-muted-foreground">Carregando matrículas…</p>
+        ) : matriculasRecentes === null ? (
+          <p role="alert" className="mt-3 text-sm text-destructive">
+            Não foi possível carregar as matrículas recentes.
+          </p>
+        ) : matriculasRecentes.length === 0 ? (
+          <p className="mt-3 text-sm text-muted-foreground">Nenhuma matrícula ativa encontrada.</p>
+        ) : (
+          <ul className="mt-3 divide-y rounded-xl border">
+            {matriculasRecentes.map((matricula) => {
+              const cursoTitulo =
+                cursos.find((curso) => curso.id === matricula.curso_id)?.titulo ??
+                matricula.curso_id;
+              return (
+                <li
+                  key={matricula.id}
+                  className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold">{cursoTitulo}</p>
+                    <p className="break-all text-sm text-muted-foreground">
+                      {matricula.user_email} · atualizado{" "}
+                      {matricula.updated_at
+                        ? new Date(matricula.updated_at).toLocaleString("pt-BR")
+                        : "sem data"}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() =>
+                      setConfirmacao({
+                        titulo: "Revogar acesso ao curso?",
+                        texto: `O aluno ${matricula.user_email} perderá o acesso a "${cursoTitulo}".`,
+                        botao: "Revogar acesso",
+                        acao: () => void revogarMatricula(matricula),
+                      })
+                    }
+                  >
+                    Revogar
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section className="mt-8 rounded-2xl border bg-card p-5">
+        <h2 className="text-2xl font-semibold">Gerenciar Preços e Cursos Grátis</h2>
+        <p className="mt-2 text-sm text-muted-foreground">
+          Os valores salvos são aplicados imediatamente na vitrine e no checkout.
+        </p>
+        {carregandoPrecos ? (
+          <p className="mt-4 text-sm text-muted-foreground">Carregando preços…</p>
+        ) : precosCursos === null ? (
+          <p role="alert" className="mt-4 text-sm text-destructive">
+            Não foi possível carregar a configuração de preços.
+          </p>
+        ) : (
+          <ul className="mt-4 divide-y rounded-xl border">
+            {precosCursos.map((curso) => (
+              <li
+                key={curso.curso_id}
+                className="grid gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_10rem_8rem_auto] sm:items-center"
+              >
+                <p className="font-semibold">{curso.titulo}</p>
+                <label className="flex items-center gap-2 text-sm">
+                  <span>R$</span>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={curso.precoTexto}
+                    aria-label={`Preço de ${curso.titulo}`}
+                    disabled={salvandoPreco !== null}
+                    onChange={(evento) => {
+                      const precoTexto = evento.target.value;
+                      setPrecosCursos(
+                        (atuais) =>
+                          atuais?.map((item) =>
+                            item.curso_id === curso.curso_id ? { ...item, precoTexto } : item,
+                          ) ?? null,
+                      );
+                    }}
+                  />
+                </label>
+                <label className="flex items-center gap-2 text-sm font-semibold">
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-primary"
+                    checked={curso.gratuito || Number(curso.precoTexto) <= 0}
+                    disabled={salvandoPreco !== null}
+                    onChange={(evento) =>
+                      setPrecosCursos(
+                        (atuais) =>
+                          atuais?.map((item) =>
+                            item.curso_id === curso.curso_id
+                              ? { ...item, gratuito: evento.target.checked }
+                              : item,
+                          ) ?? null,
+                      )
+                    }
+                  />
+                  Gratuito
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={salvandoPreco !== null}
+                  onClick={() => void salvarPrecoCurso(curso)}
+                >
+                  {salvandoPreco === curso.curso_id ? "Salvando…" : "Salvar"}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <div className="mt-6 flex flex-wrap gap-2">

@@ -13,12 +13,17 @@ import { catalogoInicial } from "@/data/catalogo";
 import { createSupabaseAdmin } from "@/lib/supabaseAdmin";
 import { handlePaymentApi } from "@/lib/paymentApi.server";
 
-function criarAdminFake() {
+function criarAdminFake(configCurso: { preco: number; gratuito: boolean } | null = null) {
   let updateStarted = false;
   let updateReturned = false;
   let updateValues: Record<string, unknown> = {};
+  let colunasConsultadas = "";
+  const cursoPadrao = catalogoInicial().find((item) => item.id === "excel-do-zero");
   const query = {
-    select: vi.fn(),
+    select: vi.fn((colunas: string) => {
+      colunasConsultadas = colunas;
+      return query;
+    }),
     eq: vi.fn(),
     maybeSingle: vi.fn(),
     upsert: vi.fn(),
@@ -56,9 +61,16 @@ function criarAdminFake() {
         return aceitar(value);
       }, rejeitar),
   };
-  query.select.mockReturnValue(query);
   query.eq.mockReturnValue(query);
-  query.maybeSingle.mockResolvedValue({ data: null, error: null });
+  query.maybeSingle.mockImplementation(async () => {
+    if (colunasConsultadas === "preco,gratuito") {
+      return { data: configCurso, error: null };
+    }
+    if (colunasConsultadas === "valor") {
+      return { data: { valor: cursoPadrao?.preco }, error: null };
+    }
+    return { data: null, error: null };
+  });
   query.upsert.mockResolvedValue({ error: null });
 
   const admin = {
@@ -139,11 +151,32 @@ describe("API de pagamento", () => {
     expect(admin.auth.getUser).toHaveBeenCalledWith("user-access-token");
 
     const preference = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
-      items: Array<{ unit_price: number }>;
+      items: Array<{ quantity: number; currency_id: string; unit_price: number }>;
       payer: { email: string };
+      back_urls: { success: string; failure: string; pending: string };
+      notification_url: string;
+      external_reference: string;
+      metadata: { curso_id: string; email: string };
+      auto_return: string;
     };
     expect(preference.items[0]?.unit_price).toBe(curso.preco);
+    expect(preference.items[0]?.quantity).toBe(1);
+    expect(preference.items[0]?.currency_id).toBe("BRL");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.mercadopago.com/checkout/preferences");
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+      authorization: "Bearer server-token",
+      "content-type": "application/json",
+    });
     expect(preference.payer.email).toBe("verified@example.com");
+    expect(preference.back_urls).toEqual({
+      success: `https://cursos.example/?pagamento=sucesso&curso=${curso.id}`,
+      pending: `https://cursos.example/?pagamento=pendente&curso=${curso.id}`,
+      failure: `https://cursos.example/?pagamento=erro&curso=${curso.id}`,
+    });
+    expect(preference.notification_url).toBe("https://cursos.example/api/webhooks/mercadopago");
+    expect(preference.external_reference).toBe(`verified-user:${curso.id}`);
+    expect(preference.metadata).toEqual({ curso_id: curso.id, email: "verified@example.com" });
+    expect(preference.auto_return).toBe("approved");
   });
 
   it("não altera a matrícula quando a notificação não representa pagamento aprovado", async () => {
@@ -166,6 +199,137 @@ describe("API de pagamento", () => {
     expect(result?.status).toBe(200);
     expect(await result?.clone().json()).toEqual({ received: true });
     expect(query.update).not.toHaveBeenCalled();
+  });
+
+  it("aceita o formato de webhook com apenas data.id no corpo", async () => {
+    criarAdminFake();
+    fetchMock.mockResolvedValue(response({ id: 123, status: "pending" }));
+
+    const result = await handlePaymentApi(
+      new Request("https://cursos.example/api/webhooks/mercadopago", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ data: { id: 123 } }),
+      }),
+      runtimeEnv,
+    );
+
+    expect(result?.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.mercadopago.com/v1/payments/123",
+      expect.objectContaining({
+        headers: { authorization: "Bearer server-token" },
+      }),
+    );
+  });
+
+  it("retorna uma mensagem clara e registra os detalhes de recusa do Mercado Pago", async () => {
+    criarAdminFake();
+    fetchMock.mockResolvedValue(response({ message: "Invalid payer" }, 400));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      const curso = catalogoInicial().find((item) => item.id === "excel-do-zero");
+      if (!curso) throw new Error("Curso de teste ausente do catálogo.");
+      const result = await handlePaymentApi(
+        new Request("https://cursos.example/api/checkout/mercadopago", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer user-access-token",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ cursoId: curso.id }),
+        }),
+        runtimeEnv,
+      );
+
+      expect(result?.status).toBe(502);
+      expect(await result?.json()).toEqual({
+        error: "O Mercado Pago não aceitou o pagamento (HTTP 400): Invalid payer",
+      });
+      expect(log).toHaveBeenCalledWith("Mercado Pago recusou a criação da preferência.", 400, {
+        message: "Invalid payer",
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("usa o preço configurado no Supabase ao criar o checkout", async () => {
+    const precoConfigurado = 57.25;
+    const { query } = criarAdminFake({ preco: precoConfigurado, gratuito: false });
+    const curso = catalogoInicial().find((item) => item.id === "excel-do-zero");
+    if (!curso) throw new Error("Curso de teste ausente do catálogo.");
+    fetchMock.mockResolvedValue(
+      response({ init_point: "https://www.mercadopago.com.br/checkout/123" }),
+    );
+
+    await handlePaymentApi(
+      new Request("https://cursos.example/api/checkout/mercadopago", {
+        method: "POST",
+        headers: { authorization: "Bearer user-access-token", "content-type": "application/json" },
+        body: JSON.stringify({ cursoId: curso.id }),
+      }),
+      runtimeEnv,
+    );
+
+    expect(query.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ valor: precoConfigurado, status: "pendente" }),
+      { onConflict: "user_id,curso_id" },
+    );
+    const preference = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+      items: Array<{ unit_price: number }>;
+    };
+    expect(preference.items[0]?.unit_price).toBe(precoConfigurado);
+  });
+
+  it("confirma matrícula gratuita sem chamar o Mercado Pago", async () => {
+    const { query } = criarAdminFake({ preco: 39.9, gratuito: true });
+    const curso = catalogoInicial().find((item) => item.id === "excel-do-zero");
+    if (!curso) throw new Error("Curso de teste ausente do catálogo.");
+
+    const result = await handlePaymentApi(
+      new Request("https://cursos.example/api/checkout/mercadopago", {
+        method: "POST",
+        headers: { authorization: "Bearer user-access-token", "content-type": "application/json" },
+        body: JSON.stringify({ cursoId: curso.id }),
+      }),
+      runtimeEnv,
+    );
+
+    expect(result?.status).toBe(200);
+    expect(await result?.json()).toEqual({ matricula_gratuita: true });
+    expect(query.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "pago",
+        valor: 0,
+        mp_payment_id: null,
+      }),
+      { onConflict: "user_id,curso_id" },
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("trata preço igual a zero como matrícula gratuita mesmo sem o marcador", async () => {
+    const { query } = criarAdminFake({ preco: 0, gratuito: false });
+    const curso = catalogoInicial().find((item) => item.id === "excel-do-zero");
+    if (!curso) throw new Error("Curso de teste ausente do catálogo.");
+
+    const result = await handlePaymentApi(
+      new Request("https://cursos.example/api/checkout/mercadopago", {
+        method: "POST",
+        headers: { authorization: "Bearer user-access-token", "content-type": "application/json" },
+        body: JSON.stringify({ cursoId: curso.id }),
+      }),
+      runtimeEnv,
+    );
+
+    expect(result?.status).toBe(200);
+    expect(query.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "pago", valor: 0 }),
+      { onConflict: "user_id,curso_id" },
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("só confirma pagamento aprovado com valor e moeda oficiais", async () => {

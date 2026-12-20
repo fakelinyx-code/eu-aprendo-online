@@ -116,7 +116,9 @@ function AreaDoAluno() {
                       </Link>
                     </Button>
                     <BotaoApostila cursoId={curso.id} />
-                    {recibo && <ReciboPagamento matricula={recibo} cursoTitulo={curso.titulo} />}
+                    {recibo?.mp_payment_id && (
+                      <ReciboPagamento matricula={recibo} cursoTitulo={curso.titulo} />
+                    )}
                     {concluido && (
                       <Button
                         asChild

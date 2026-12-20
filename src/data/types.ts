@@ -34,6 +34,7 @@ export interface Curso {
   categoria: string;
   cargaHoraria: number;
   preco: number;
+  gratuito?: boolean;
   descricao: string;
   imagem: string;
   /** Ícone (classes do Font Awesome) e cor de fundo da miniatura; sem eles, a miniatura usa a imagem. */

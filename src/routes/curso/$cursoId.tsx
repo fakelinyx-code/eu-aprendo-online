@@ -6,7 +6,13 @@ import { BotaoApostila } from "@/components/BotaoApostila";
 import { AulaView, ProvaView } from "@/components/SalaDeAula";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import { aprovado, cursoConcluido, modulosDoCurso, progressoDoCurso } from "@/data/regras";
+import {
+  aprovado,
+  cursoConcluido,
+  formatarPreco,
+  modulosDoCurso,
+  progressoDoCurso,
+} from "@/data/regras";
 import { cn } from "@/lib/utils";
 import { usePortal } from "@/store/portal";
 
@@ -136,7 +142,8 @@ function SalaDeAula() {
           </div>
           <h1 className="mt-2 text-[clamp(1.6rem,4vw,2.4rem)]">{curso.titulo}</h1>
           <p className="mt-1 text-primary-foreground/90">
-            {curso.categoria} · {curso.cargaHoraria}h · {curso.grade.length} etapas
+            {curso.categoria} · {curso.cargaHoraria}h · {curso.grade.length} etapas ·{" "}
+            {curso.gratuito || curso.preco <= 0 ? "Gratuito" : formatarPreco(curso.preco)}
           </p>
         </div>
       </div>

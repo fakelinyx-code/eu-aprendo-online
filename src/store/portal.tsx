@@ -12,6 +12,13 @@ import type { User } from "@supabase/supabase-js";
 
 import { VERSAO_DOS_DADOS, atualizarDados, validarDados } from "@/data/backup";
 import { catalogoInicial } from "@/data/catalogo";
+import {
+  validarConfiguracoesPreco,
+  validarConfiguracoesPrecoAdmin,
+  type ConfiguracaoPrecoAdmin,
+  type ConfiguracaoPrecoCurso,
+} from "@/data/cursoConfig";
+import { emailEhAdmin } from "@/data/adminAuth";
 import { aprovado } from "@/data/regras";
 import type { MatriculaPagamento } from "@/data/recibo";
 import type { Aluno, Curso, DadosPortal, Matricula } from "@/data/types";
@@ -26,6 +33,7 @@ interface Portal extends DadosPortal {
   authUserId: string | null;
   authEmail: string | null;
   authErro: string | null;
+  configuracaoPrecosErro: string | null;
   recibos: Record<string, MatriculaPagamento>;
   abrirLogin: () => void;
   fecharLogin: () => void;
@@ -33,6 +41,15 @@ interface Portal extends DadosPortal {
   sairDoAluno: () => Promise<void>;
   refrescarMatriculas: () => Promise<void>;
   buscarMatriculas: (termo: string) => Promise<MatriculaPagamento[]>;
+  listarMatriculasRecentes: () => Promise<MatriculaPagamento[]>;
+  liberarAcesso: (email: string, cursoId: string) => Promise<number>;
+  revogarAcesso: (matriculaId: string) => Promise<void>;
+  listarConfiguracoesPreco: () => Promise<ConfiguracaoPrecoAdmin[]>;
+  salvarConfiguracaoPreco: (
+    cursoId: string,
+    preco: number,
+    gratuito: boolean,
+  ) => Promise<ConfiguracaoPrecoCurso>;
   concluirEtapa: (cursoId: string, etapaId: string) => void;
   registrarProva: (cursoId: string, etapaId: string, nota: number) => void;
   salvarCurso: (curso: Curso) => void;
@@ -109,6 +126,42 @@ function validarMatriculas(rows: unknown): MatriculaPagamento[] {
   return rows;
 }
 
+function ehObjeto(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function lerRespostaApi(response: Response): Promise<unknown> {
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error("Resposta inválida do servidor.");
+  }
+
+  if (!response.ok) {
+    const message =
+      ehObjeto(body) && typeof body["error"] === "string"
+        ? body["error"]
+        : `Falha na solicitação (HTTP ${response.status}).`;
+    throw new Error(message);
+  }
+  return body;
+}
+
+async function obterAccessToken(): Promise<string> {
+  const { data, error } = await getSupabaseClient().auth.getSession();
+  if (error) throw error;
+  const accessToken = data.session?.access_token;
+  if (!accessToken) throw new Error("É necessário entrar para executar esta ação.");
+  return accessToken;
+}
+
+async function requisicaoAdmin(path: string, init: RequestInit = {}): Promise<unknown> {
+  const headers = new Headers(init.headers);
+  headers.set("authorization", `Bearer ${await obterAccessToken()}`);
+  return lerRespostaApi(await fetch(path, { ...init, headers }));
+}
+
 function mensagemErro(error: unknown): string {
   return error instanceof Error ? error.message : "Erro desconhecido.";
 }
@@ -125,8 +178,13 @@ export function PortalProvider({ children }: { children: ReactNode }) {
   const [authUserId, setAuthUserId] = useState<string | null>(null);
   const [authEmail, setAuthEmail] = useState<string | null>(null);
   const [authErro, setAuthErro] = useState<string | null>(null);
+  const [configuracaoPrecosErro, setConfiguracaoPrecosErro] = useState<string | null>(null);
+  const [configuracoesPrecos, setConfiguracoesPrecos] = useState<
+    Record<string, ConfiguracaoPrecoCurso>
+  >({});
   const [matriculasPagas, setMatriculasPagas] = useState<Record<string, MatriculaPagamento>>({});
   const sequenciaConsulta = useRef(0);
+  const sequenciaPrecos = useRef(0);
 
   useEffect(() => {
     try {
@@ -137,6 +195,33 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       // Dados salvos ilegíveis: o portal segue com o catálogo inicial.
     }
     setDadosProntos(true);
+  }, []);
+
+  useEffect(() => {
+    let ativo = true;
+    const sequencia = ++sequenciaPrecos.current;
+    void fetch("/api/cursos-config")
+      .then(lerRespostaApi)
+      .then((body) => {
+        const configuracoes = validarConfiguracoesPreco(
+          ehObjeto(body) ? body["configuracoes"] : undefined,
+        );
+        if (!ativo || sequencia !== sequenciaPrecos.current) return;
+        setConfiguracoesPrecos(
+          Object.fromEntries(configuracoes.map((config) => [config.curso_id, config])),
+        );
+        setConfiguracaoPrecosErro(null);
+      })
+      .catch((error: unknown) => {
+        if (!ativo || sequencia !== sequenciaPrecos.current) return;
+        const message = mensagemErro(error);
+        console.error("Não foi possível carregar os preços públicos dos cursos.", error);
+        setConfiguracaoPrecosErro(message);
+      });
+
+    return () => {
+      ativo = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -157,7 +242,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     setDados((d) => ({ ...d, aluno: null, matriculas: {} }));
   }, []);
 
-  const carregarMatriculasPagas = useCallback(async (userId: string) => {
+  const carregarMatriculasPagas = useCallback(async (userId: string, email?: string | null) => {
     const sequencia = ++sequenciaConsulta.current;
     setAuthErro(null);
 
@@ -177,7 +262,11 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       if (sequencia !== sequenciaConsulta.current) return;
       setMatriculasPagas({});
-      setAuthErro(`Não foi possível carregar suas matrículas: ${mensagemErro(error)}`);
+      setAuthErro(
+        emailEhAdmin(email)
+          ? null
+          : `Não foi possível carregar suas matrículas: ${mensagemErro(error)}`,
+      );
     } finally {
       if (sequencia === sequenciaConsulta.current) setAuthPronto(true);
     }
@@ -191,7 +280,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       setAuthEmail(aluno.email);
       setMatriculasPagas({});
       setAuthPronto(false);
-      setTimeout(() => void carregarMatriculasPagas(userId), 0);
+      setTimeout(() => void carregarMatriculasPagas(userId, aluno.email), 0);
     },
     [carregarMatriculasPagas],
   );
@@ -214,7 +303,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       setAuthEmail(user.email ?? null);
       setMatriculasPagas({});
       setAuthPronto(false);
-      setTimeout(() => void carregarMatriculasPagas(user.id), 0);
+      setTimeout(() => void carregarMatriculasPagas(user.id, user.email), 0);
     },
     [carregarMatriculasPagas],
   );
@@ -266,50 +355,80 @@ export function PortalProvider({ children }: { children: ReactNode }) {
   }, [dadosProntos, dados.aluno, authEmail, authUserId]);
 
   const refrescarMatriculas = useCallback(async () => {
-    if (authUserId) await carregarMatriculasPagas(authUserId);
-  }, [authUserId, carregarMatriculasPagas]);
+    if (authUserId) await carregarMatriculasPagas(authUserId, authEmail);
+  }, [authEmail, authUserId, carregarMatriculasPagas]);
 
   const buscarMatriculas = useCallback(async (termo: string) => {
     const consulta = termo.trim();
     if (!consulta) return [];
 
-    const supabase = getSupabaseClient();
-    const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
-    if (sessionError) throw sessionError;
-    const accessToken = sessionData.session?.access_token;
-    if (!accessToken) throw new Error("É necessário entrar para consultar matrículas.");
-
-    const response = await fetch(`/api/admin/matriculas?busca=${encodeURIComponent(consulta)}`, {
-      headers: { authorization: `Bearer ${accessToken}` },
-    });
-    let body: unknown;
-    try {
-      body = await response.json();
-    } catch {
-      throw new Error("Resposta inválida ao consultar as matrículas.");
-    }
-
-    if (!response.ok) {
-      const message =
-        typeof body === "object" &&
-        body !== null &&
-        "error" in body &&
-        typeof body.error === "string"
-          ? body.error
-          : `Falha ao consultar as matrículas (HTTP ${response.status}).`;
-      throw new Error(message);
-    }
-    if (typeof body !== "object" || body === null || !("matriculas" in body)) {
-      throw new Error("Resposta inválida ao consultar as matrículas.");
-    }
-
-    return validarMatriculas(body.matriculas);
+    const body = await requisicaoAdmin(
+      `/api/admin/matriculas?busca=${encodeURIComponent(consulta)}`,
+    );
+    return validarMatriculas(ehObjeto(body) ? body["matriculas"] : undefined);
   }, []);
+
+  const listarMatriculasRecentes = useCallback(async () => {
+    const body = await requisicaoAdmin("/api/admin/matriculas");
+    return validarMatriculas(ehObjeto(body) ? body["matriculas"] : undefined);
+  }, []);
+
+  const liberarAcesso = useCallback(async (email: string, cursoId: string) => {
+    const body = await requisicaoAdmin("/api/admin/matriculas", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: email.trim().toLowerCase(), curso_id: cursoId }),
+    });
+    if (!ehObjeto(body) || typeof body["liberadas"] !== "number") {
+      throw new Error("O servidor não confirmou a liberação do acesso.");
+    }
+    return body["liberadas"];
+  }, []);
+
+  const revogarAcesso = useCallback(async (matriculaId: string) => {
+    const body = await requisicaoAdmin(
+      `/api/admin/matriculas?id=${encodeURIComponent(matriculaId)}`,
+      { method: "DELETE" },
+    );
+    if (!ehObjeto(body) || body["revogada"] !== true) {
+      throw new Error("O servidor não confirmou a revogação do acesso.");
+    }
+  }, []);
+
+  const listarConfiguracoesPreco = useCallback(async () => {
+    const body = await requisicaoAdmin("/api/admin/cursos-config");
+    return validarConfiguracoesPrecoAdmin(ehObjeto(body) ? body["cursos"] : undefined);
+  }, []);
+
+  const salvarConfiguracaoPreco = useCallback(
+    async (cursoId: string, preco: number, gratuito: boolean) => {
+      const body = await requisicaoAdmin("/api/admin/cursos-config", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ curso_id: cursoId, preco, gratuito }),
+      });
+      const [configuracao] = validarConfiguracoesPreco(
+        ehObjeto(body) ? [body["configuracao"]] : undefined,
+      );
+      if (!configuracao) throw new Error("O servidor não retornou o preço atualizado.");
+
+      sequenciaPrecos.current++;
+      setConfiguracoesPrecos((atuais) => ({
+        ...atuais,
+        [configuracao.curso_id]: configuracao,
+      }));
+      setConfiguracaoPrecosErro(null);
+      return configuracao;
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!authUserId) return;
     const atualizar = () => {
-      if (document.visibilityState === "visible") void carregarMatriculasPagas(authUserId);
+      if (document.visibilityState === "visible") {
+        void carregarMatriculasPagas(authUserId, authEmail);
+      }
     };
     window.addEventListener("focus", atualizar);
     document.addEventListener("visibilitychange", atualizar);
@@ -317,23 +436,48 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("focus", atualizar);
       document.removeEventListener("visibilitychange", atualizar);
     };
-  }, [authUserId, carregarMatriculasPagas]);
+  }, [authEmail, authUserId, carregarMatriculasPagas]);
 
-  const matriculas = useMemo(
+  const pronto = dadosProntos && authPronto;
+  const administrador = Boolean(authUserId && emailEhAdmin(authEmail));
+  const cursos = useMemo(
     () =>
-      Object.fromEntries(
-        Object.entries(matriculasPagas).map(([cursoId, pagamento]) => [
-          cursoId,
-          dados.matriculas[cursoId] ?? {
-            matriculadoEm: pagamento.updated_at || new Date().toISOString(),
+      dados.cursos.map((curso) => {
+        if (administrador) return { ...curso, preco: 0, gratuito: true };
+        const config = configuracoesPrecos[curso.id];
+        if (!config) {
+          return curso.preco <= 0 ? { ...curso, gratuito: true } : curso;
+        }
+        const gratuito = config.gratuito || config.preco <= 0;
+        return { ...curso, preco: gratuito ? 0 : config.preco, gratuito };
+      }),
+    [administrador, dados.cursos, configuracoesPrecos],
+  );
+  const matriculas = useMemo(() => {
+    const pagas = Object.fromEntries(
+      Object.entries(matriculasPagas).map(([cursoId, pagamento]) => [
+        cursoId,
+        dados.matriculas[cursoId] ?? {
+          matriculadoEm: pagamento.updated_at || new Date().toISOString(),
+          concluidas: [],
+          notas: {},
+        },
+      ]),
+    );
+    if (!administrador) return pagas;
+
+    return Object.fromEntries(
+      cursos.map((curso) => [
+        curso.id,
+        pagas[curso.id] ??
+          dados.matriculas[curso.id] ?? {
+            matriculadoEm: new Date().toISOString(),
             concluidas: [],
             notas: {},
           },
-        ]),
-      ),
-    [dados.matriculas, matriculasPagas],
-  );
-  const pronto = dadosProntos && authPronto;
+      ]),
+    );
+  }, [administrador, cursos, dados.matriculas, matriculasPagas]);
 
   const concluirEtapa = useCallback((cursoId: string, etapaId: string) => {
     setDados((d) => comEtapaConcluida(d, cursoId, etapaId));
@@ -401,6 +545,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
   const valor = useMemo<Portal>(
     () => ({
       ...dados,
+      cursos,
       matriculas,
       recibos: matriculasPagas,
       pronto,
@@ -408,12 +553,18 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       authUserId,
       authEmail,
       authErro,
+      configuracaoPrecosErro,
       abrirLogin,
       fecharLogin,
       salvarAluno,
       sairDoAluno,
       refrescarMatriculas,
       buscarMatriculas,
+      listarMatriculasRecentes,
+      liberarAcesso,
+      revogarAcesso,
+      listarConfiguracoesPreco,
+      salvarConfiguracaoPreco,
       concluirEtapa,
       registrarProva,
       salvarCurso,
@@ -424,6 +575,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     }),
     [
       dados,
+      cursos,
       matriculas,
       matriculasPagas,
       pronto,
@@ -431,12 +583,18 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       authUserId,
       authEmail,
       authErro,
+      configuracaoPrecosErro,
       abrirLogin,
       fecharLogin,
       salvarAluno,
       sairDoAluno,
       refrescarMatriculas,
       buscarMatriculas,
+      listarMatriculasRecentes,
+      liberarAcesso,
+      revogarAcesso,
+      listarConfiguracoesPreco,
+      salvarConfiguracaoPreco,
       concluirEtapa,
       registrarProva,
       salvarCurso,

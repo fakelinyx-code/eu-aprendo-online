@@ -1,6 +1,12 @@
+import { catalogoInicial } from "@/data/catalogo";
 import { emailEhAdmin, EMAIL_ADMIN_PADRAO } from "@/data/adminAuth";
+import {
+  validarConfiguracoesPreco,
+  type ConfiguracaoPrecoAdmin,
+  type ConfiguracaoPrecoCurso,
+} from "@/data/cursoConfig";
 import { gerarCodigoRecibo, type MatriculaPagamento } from "@/data/recibo";
-import { createSupabaseAdmin, readServerEnv } from "@/lib/supabaseAdmin";
+import { createSupabaseAdmin, getServerEnv } from "@/lib/supabaseAdmin";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -32,40 +38,72 @@ function isMatriculaPagamento(value: unknown): value is MatriculaPagamento {
   );
 }
 
-async function consultarMatriculas(request: Request, runtimeEnv: unknown): Promise<Response> {
+type AdminClient = Awaited<ReturnType<typeof createSupabaseAdmin>>;
+
+async function verificarAdministrador(
+  request: Request,
+  runtimeEnv: unknown,
+): Promise<{ admin: AdminClient } | { response: Response }> {
   const authorization = request.headers.get("authorization") ?? "";
   const accessToken = /^Bearer\s+(.+)$/i.exec(authorization)?.[1];
-  if (!accessToken) return jsonResponse({ error: "Autenticação obrigatória." }, 401);
+  if (!accessToken) {
+    return { response: jsonResponse({ error: "Autenticação obrigatória." }, 401) };
+  }
 
   let supabaseAdmin;
   try {
-    supabaseAdmin = createSupabaseAdmin(runtimeEnv);
+    supabaseAdmin = await createSupabaseAdmin(runtimeEnv);
   } catch (error) {
     console.error("Supabase administrativo indisponível para consulta de matrículas.", error);
-    return jsonResponse({ error: "Supabase não configurado corretamente no servidor." }, 500);
+    return {
+      response: jsonResponse({ error: "Supabase não configurado corretamente no servidor." }, 500),
+    };
   }
 
   const { data: authData, error: authError } = await supabaseAdmin.auth.getUser(accessToken);
   if (authError || !authData.user) {
-    return jsonResponse({ error: "Sessão inválida ou expirada." }, 401);
+    return { response: jsonResponse({ error: "Sessão inválida ou expirada." }, 401) };
   }
 
-  const emailAdmin = readServerEnv("ADMIN_EMAIL", runtimeEnv) || EMAIL_ADMIN_PADRAO;
+  const emailAdmin = (await getServerEnv("ADMIN_EMAIL", runtimeEnv)) || EMAIL_ADMIN_PADRAO;
   if (!emailEhAdmin(authData.user.email, emailAdmin)) {
-    return jsonResponse({ error: "Acesso restrito ao administrador." }, 403);
+    return { response: jsonResponse({ error: "Acesso restrito ao administrador." }, 403) };
   }
 
+  return { admin: supabaseAdmin };
+}
+
+async function consultarMatriculas(request: Request, admin: AdminClient): Promise<Response> {
   const busca = new URL(request.url).searchParams.get("busca")?.trim() ?? "";
-  if (!busca || busca.length > 200) {
+  const selecionar = "id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at";
+  if (!busca) {
+    const { data, error } = await admin
+      .from("matriculas")
+      .select(selecionar)
+      .eq("status", "pago")
+      .order("updated_at", { ascending: false })
+      .limit(100);
+    if (error) {
+      console.error("Não foi possível carregar matrículas recentes para o administrador.", error);
+      return jsonResponse({ error: "Não foi possível carregar as matrículas recentes." }, 502);
+    }
+
+    const matriculas = (data ?? []).filter(isMatriculaPagamento);
+    if (matriculas.length !== (data ?? []).length) {
+      console.error("Supabase retornou dados inválidos nas matrículas recentes.");
+      return jsonResponse({ error: "Resposta inválida ao carregar as matrículas." }, 502);
+    }
+    return jsonResponse({ matriculas });
+  }
+  if (busca.length > 200) {
     return jsonResponse({ error: "Informe um termo de busca válido." }, 400);
   }
 
   const codigo = /^EAO-(.+)-([A-Z0-9]{4})$/i.exec(busca);
   const pagamentoId = codigo?.[1] ?? busca;
-  const selecionar = "id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at";
   const [porPagamento, porEmail] = await Promise.all([
-    supabaseAdmin.from("matriculas").select(selecionar).eq("mp_payment_id", pagamentoId),
-    supabaseAdmin.from("matriculas").select(selecionar).ilike("user_email", `%${busca}%`),
+    admin.from("matriculas").select(selecionar).eq("mp_payment_id", pagamentoId),
+    admin.from("matriculas").select(selecionar).ilike("user_email", `%${busca}%`),
   ]);
 
   if (porPagamento.error || porEmail.error) {
@@ -95,22 +133,252 @@ async function consultarMatriculas(request: Request, runtimeEnv: unknown): Promi
   return jsonResponse({ matriculas });
 }
 
+async function encontrarUsuarioPorEmail(admin: AdminClient, email: string) {
+  const perPage = 1000;
+  for (let page = 1; page <= 100; page += 1) {
+    const { data, error } = await admin.auth.admin.listUsers({ page, perPage });
+    if (error) throw error;
+    const usuario = data.users.find((user) => user.email?.toLowerCase() === email);
+    if (usuario) return usuario;
+    if (data.users.length < perPage) break;
+  }
+  return null;
+}
+
+async function liberarAcesso(request: Request, admin: AdminClient): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Corpo JSON inválido." }, 400);
+  }
+
+  if (
+    !isRecord(body) ||
+    typeof body["email"] !== "string" ||
+    typeof body["curso_id"] !== "string"
+  ) {
+    return jsonResponse({ error: "Informe o e-mail e o curso para liberar o acesso." }, 400);
+  }
+
+  const email = body["email"].trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    return jsonResponse({ error: "Informe um e-mail válido." }, 400);
+  }
+  const cursos =
+    body["curso_id"] === "todos"
+      ? catalogoInicial()
+      : catalogoInicial().filter((curso) => curso.id === body["curso_id"]);
+  if (cursos.length === 0) {
+    return jsonResponse({ error: "Curso não encontrado no catálogo." }, 404);
+  }
+
+  let usuario;
+  try {
+    usuario = await encontrarUsuarioPorEmail(admin, email);
+    if (!usuario) {
+      const { data, error } = await admin.auth.admin.createUser({
+        email,
+        email_confirm: false,
+      });
+      if (error) throw error;
+      usuario = data.user;
+    }
+  } catch (error) {
+    console.error("Não foi possível localizar o usuário para liberar o curso.", error);
+    return jsonResponse({ error: "Não foi possível preparar a conta do aluno." }, 502);
+  }
+  if (!usuario?.id) {
+    return jsonResponse({ error: "Não foi possível preparar a conta do aluno." }, 502);
+  }
+
+  const agora = new Date().toISOString();
+  const { data: atuais, error: consultaError } = await admin
+    .from("matriculas")
+    .select("curso_id,status,valor,mp_payment_id")
+    .eq("user_id", usuario.id)
+    .in(
+      "curso_id",
+      cursos.map((curso) => curso.id),
+    );
+  if (consultaError) {
+    console.error(
+      "Não foi possível consultar matrículas atuais antes da liberação.",
+      consultaError,
+    );
+    return jsonResponse({ error: "Não foi possível consultar as matrículas atuais." }, 502);
+  }
+  if (
+    !Array.isArray(atuais) ||
+    !atuais.every(
+      (row) =>
+        isRecord(row) &&
+        typeof row["curso_id"] === "string" &&
+        typeof row["status"] === "string" &&
+        (typeof row["valor"] === "number" || row["valor"] === null) &&
+        (typeof row["mp_payment_id"] === "string" || row["mp_payment_id"] === null),
+    )
+  ) {
+    console.error("Supabase retornou dados inválidos antes da liberação manual.");
+    return jsonResponse({ error: "Não foi possível validar as matrículas atuais." }, 502);
+  }
+  const matriculasAtuais = new Map(atuais.map((row) => [row.curso_id, row]));
+  const matriculas = cursos.map((curso) => ({
+    user_id: usuario.id,
+    user_email: email,
+    curso_id: curso.id,
+    status: "pago",
+    valor: matriculasAtuais.get(curso.id)?.valor ?? 0,
+    mp_payment_id: matriculasAtuais.get(curso.id)?.mp_payment_id ?? null,
+    updated_at: agora,
+  }));
+  const { error } = await admin.from("matriculas").upsert(matriculas, {
+    onConflict: "user_id,curso_id",
+  });
+  if (error) {
+    console.error("Não foi possível liberar manualmente os cursos no Supabase.", error);
+    return jsonResponse({ error: "Não foi possível liberar o acesso." }, 502);
+  }
+  return jsonResponse({ liberadas: matriculas.length, email });
+}
+
+async function revogarAcesso(request: Request, admin: AdminClient): Promise<Response> {
+  const id = new URL(request.url).searchParams.get("id")?.trim();
+  if (!id || id.length > 200) {
+    return jsonResponse({ error: "Informe uma matrícula válida para revogar." }, 400);
+  }
+  const { data, error } = await admin
+    .from("matriculas")
+    .update({ status: "revogado", updated_at: new Date().toISOString() })
+    .eq("id", id)
+    .eq("status", "pago")
+    .select("id");
+  if (error) {
+    console.error("Não foi possível revogar o acesso à matrícula.", error);
+    return jsonResponse({ error: "Não foi possível revogar o acesso." }, 502);
+  }
+  if (!data?.length) return jsonResponse({ error: "Matrícula não encontrada." }, 404);
+  return jsonResponse({ revogada: true });
+}
+
+async function carregarConfiguracoes(admin: AdminClient): Promise<ConfiguracaoPrecoCurso[]> {
+  const { data, error } = await admin.from("cursos_config").select("curso_id,preco,gratuito");
+  if (error) throw error;
+  return validarConfiguracoesPreco(data);
+}
+
+async function listarConfiguracoesPublicas(runtimeEnv: unknown): Promise<Response> {
+  const admin = await createSupabaseAdmin(runtimeEnv);
+  const configuracoes = await carregarConfiguracoes(admin);
+  return jsonResponse({ configuracoes });
+}
+
+async function listarConfiguracoesAdmin(admin: AdminClient): Promise<Response> {
+  const configuracoes = await carregarConfiguracoes(admin);
+  const porCurso = new Map(configuracoes.map((config) => [config.curso_id, config]));
+  const cursos: ConfiguracaoPrecoAdmin[] = catalogoInicial().map((curso) => {
+    const config = porCurso.get(curso.id);
+    return {
+      curso_id: curso.id,
+      titulo: curso.titulo,
+      preco: config?.preco ?? curso.preco,
+      gratuito: config?.gratuito ?? false,
+    };
+  });
+  return jsonResponse({ cursos });
+}
+
+async function salvarConfiguracaoAdmin(request: Request, admin: AdminClient): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Corpo JSON inválido." }, 400);
+  }
+
+  if (
+    !isRecord(body) ||
+    typeof body["curso_id"] !== "string" ||
+    typeof body["preco"] !== "number" ||
+    !Number.isFinite(body["preco"]) ||
+    body["preco"] < 0 ||
+    typeof body["gratuito"] !== "boolean"
+  ) {
+    return jsonResponse({ error: "Informe curso, preço e status de gratuidade válidos." }, 400);
+  }
+
+  if (!catalogoInicial().some((curso) => curso.id === body["curso_id"])) {
+    return jsonResponse({ error: "Curso não encontrado no catálogo." }, 404);
+  }
+
+  const configuracao: ConfiguracaoPrecoCurso = {
+    curso_id: body["curso_id"],
+    preco: body["preco"],
+    gratuito: body["gratuito"],
+  };
+  const { error } = await admin.from("cursos_config").upsert(configuracao, {
+    onConflict: "curso_id",
+  });
+  if (error) {
+    console.error("Não foi possível salvar a configuração do curso.", error);
+    return jsonResponse({ error: "Não foi possível salvar o preço do curso." }, 502);
+  }
+
+  return jsonResponse({ configuracao });
+}
+
 export async function handleAdminApi(
   request: Request,
   runtimeEnv: unknown,
 ): Promise<Response | null> {
   const url = new URL(request.url);
-  if (url.pathname !== "/api/admin/matriculas") return null;
+  if (url.pathname === "/api/cursos-config") {
+    if (request.method !== "GET") {
+      return new Response(null, {
+        status: 405,
+        headers: { allow: "GET", "cache-control": "no-store" },
+      });
+    }
 
-  if (request.method !== "GET") {
+    try {
+      return await listarConfiguracoesPublicas(runtimeEnv);
+    } catch (error) {
+      console.error("Não foi possível carregar as configurações públicas dos cursos.", error);
+      return jsonResponse({ error: "Não foi possível carregar os preços dos cursos." }, 502);
+    }
+  }
+
+  const isMatriculasPath = url.pathname === "/api/admin/matriculas";
+  const isCursosConfigPath = url.pathname === "/api/admin/cursos-config";
+  if (!isMatriculasPath && !isCursosConfigPath) return null;
+
+  if (
+    (isMatriculasPath &&
+      request.method !== "GET" &&
+      request.method !== "POST" &&
+      request.method !== "DELETE") ||
+    (isCursosConfigPath && request.method !== "GET" && request.method !== "PUT")
+  ) {
     return new Response(null, {
       status: 405,
-      headers: { allow: "GET", "cache-control": "no-store" },
+      headers: {
+        allow: isMatriculasPath ? "GET, POST, DELETE" : "GET, PUT",
+        "cache-control": "no-store",
+      },
     });
   }
 
   try {
-    return await consultarMatriculas(request, runtimeEnv);
+    const auth = await verificarAdministrador(request, runtimeEnv);
+    if ("response" in auth) return auth.response;
+
+    if (isMatriculasPath) {
+      if (request.method === "GET") return await consultarMatriculas(request, auth.admin);
+      if (request.method === "POST") return await liberarAcesso(request, auth.admin);
+      return await revogarAcesso(request, auth.admin);
+    }
+    if (request.method === "GET") return await listarConfiguracoesAdmin(auth.admin);
+    return await salvarConfiguracaoAdmin(request, auth.admin);
   } catch (error) {
     console.error("Falha inesperada na API administrativa.", error);
     return jsonResponse({ error: "Ocorreu um erro ao consultar as matrículas." }, 500);
