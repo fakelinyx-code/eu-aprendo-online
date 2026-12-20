@@ -131,6 +131,100 @@ describe("API administrativa de matrículas", () => {
     expect(admin.from).toHaveBeenCalledWith("matriculas");
   });
 
+  it("calcula vendas pagas e comissão a partir do valor efetivamente pago", async () => {
+    mocks.email = "Bruno1Wesley@Gmail.com";
+    const cupons = [
+      {
+        codigo: "ABC10",
+        vendedor_nome: "Ana",
+        desconto_percentual: 10,
+        comissao_percentual: 20,
+        ativo: true,
+        created_at: null,
+      },
+    ];
+    const vendas = [
+      { cupom_codigo: "ABC10", valor_pago: 100 },
+      { cupom_codigo: "ABC10", valor_pago: "50.55" },
+      { cupom_codigo: null, valor_pago: 300 },
+    ];
+    let tabelaAtual = "";
+    const query = {
+      select: vi.fn(() => query),
+      eq: vi.fn(() => query),
+      order: vi.fn(() => query),
+      range: vi.fn(() => query),
+      then: (
+        aceitar: (value: { data: unknown[]; error: null }) => unknown,
+        rejeitar?: (reason: unknown) => unknown,
+      ) =>
+        Promise.resolve({
+          data: tabelaAtual === "cupons" ? cupons : vendas,
+          error: null,
+        }).then(aceitar, rejeitar),
+    };
+    const admin = {
+      auth: {
+        getUser: vi.fn().mockResolvedValue({
+          data: { user: { id: "admin-1", email: mocks.email } },
+          error: null,
+        }),
+      },
+      from: vi.fn((table: string) => {
+        tabelaAtual = table;
+        return query;
+      }),
+    };
+    mocks.createSupabaseAdmin.mockReturnValue(admin);
+
+    const result = await handleAdminApi(
+      new Request("https://cursos.example/api/admin/cupons", {
+        headers: { authorization: "Bearer valid-admin-token" },
+      }),
+      {},
+    );
+
+    expect(result?.status).toBe(200);
+    expect(await result?.json()).toEqual({
+      cupons: [
+        {
+          ...cupons[0],
+          vendas: 2,
+          total_faturado: 150.55,
+          comissao_a_pagar: 30.11,
+        },
+      ],
+    });
+  });
+
+  it("valida cupons ativos sem expor dados de comissão", async () => {
+    const query = {
+      select: vi.fn(() => query),
+      eq: vi.fn(() => query),
+      maybeSingle: vi.fn().mockResolvedValue({
+        data: { codigo: "ABC10", desconto_percentual: 10, ativo: true },
+        error: null,
+      }),
+    };
+    const admin = { from: vi.fn(() => query) };
+    mocks.createSupabaseAdmin.mockReturnValue(admin);
+
+    const result = await handleAdminApi(
+      new Request("https://cursos.example/api/cupons/validar", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ codigo: " abc10 " }),
+      }),
+      {},
+    );
+
+    expect(result?.status).toBe(200);
+    expect(await result?.json()).toEqual({
+      cupom: { codigo: "ABC10", desconto_percentual: 10 },
+    });
+    expect(admin.from).toHaveBeenCalledWith("cupons");
+  });
+
   it("corrige o nome no Auth preservando os metadados existentes", async () => {
     mocks.email = "bruno1wesley@gmail.com";
     const fetchMock = vi

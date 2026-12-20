@@ -18,6 +18,7 @@ import {
   type ConfiguracaoPrecoAdmin,
   type ConfiguracaoPrecoCurso,
 } from "@/data/cursoConfig";
+import type { CupomAplicado, CupomDesempenho, NovoCupom } from "@/data/cupons";
 import { emailEhAdmin } from "@/data/adminAuth";
 import { aprovado } from "@/data/regras";
 import type { MatriculaPagamento } from "@/data/recibo";
@@ -52,6 +53,11 @@ interface Portal extends DadosPortal {
   liberarAcesso: (email: string, cursoId: string) => Promise<number>;
   revogarAcesso: (matriculaId: string) => Promise<void>;
   listarConfiguracoesPreco: () => Promise<ConfiguracaoPrecoAdmin[]>;
+  validarCupom: (codigo: string) => Promise<CupomAplicado>;
+  listarCupons: () => Promise<CupomDesempenho[]>;
+  criarCupom: (cupom: NovoCupom) => Promise<void>;
+  definirCupomAtivo: (codigo: string, ativo: boolean) => Promise<void>;
+  excluirCupom: (codigo: string) => Promise<void>;
   salvarConfiguracaoPreco: (
     cursoId: string,
     preco: number,
@@ -125,7 +131,13 @@ function isMatriculaPagamento(value: unknown): value is MatriculaPagamento {
     (typeof row["updated_at"] === "string" || row["updated_at"] === null) &&
     (row["nome_certificado"] === undefined ||
       typeof row["nome_certificado"] === "string" ||
-      row["nome_certificado"] === null)
+      row["nome_certificado"] === null) &&
+    (row["cupom_codigo"] === undefined ||
+      typeof row["cupom_codigo"] === "string" ||
+      row["cupom_codigo"] === null) &&
+    (row["valor_pago"] === undefined ||
+      typeof row["valor_pago"] === "number" ||
+      row["valor_pago"] === null)
   );
 }
 
@@ -136,8 +148,45 @@ function validarMatriculas(rows: unknown): MatriculaPagamento[] {
   return rows;
 }
 
+function validarCupomAplicado(value: unknown): CupomAplicado {
+  if (
+    !ehObjeto(value) ||
+    typeof value["codigo"] !== "string" ||
+    typeof value["desconto_percentual"] !== "number" ||
+    !Number.isFinite(value["desconto_percentual"])
+  ) {
+    throw new Error("O servidor retornou dados inválidos para o cupom.");
+  }
+  return {
+    codigo: value["codigo"],
+    desconto_percentual: value["desconto_percentual"],
+  };
+}
+
+function validarCupons(rows: unknown): CupomDesempenho[] {
+  if (!Array.isArray(rows) || !rows.every(isCupomDesempenho)) {
+    throw new Error("Resposta inválida ao carregar os códigos promocionais.");
+  }
+  return rows;
+}
+
 function ehObjeto(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isCupomDesempenho(value: unknown): value is CupomDesempenho {
+  return (
+    ehObjeto(value) &&
+    typeof value["codigo"] === "string" &&
+    typeof value["vendedor_nome"] === "string" &&
+    typeof value["desconto_percentual"] === "number" &&
+    typeof value["comissao_percentual"] === "number" &&
+    typeof value["ativo"] === "boolean" &&
+    (typeof value["created_at"] === "string" || value["created_at"] === null) &&
+    typeof value["vendas"] === "number" &&
+    typeof value["total_faturado"] === "number" &&
+    typeof value["comissao_a_pagar"] === "number"
+  );
 }
 
 async function lerRespostaApi(response: Response): Promise<unknown> {
@@ -673,6 +722,52 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const validarCupom = useCallback(async (codigo: string) => {
+    const body = await requisicaoAutenticada("/api/cupons/validar", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ codigo }),
+    });
+    return validarCupomAplicado(ehObjeto(body) ? body["cupom"] : undefined);
+  }, []);
+
+  const listarCupons = useCallback(async () => {
+    const body = await requisicaoAutenticada("/api/admin/cupons");
+    return validarCupons(ehObjeto(body) ? body["cupons"] : undefined);
+  }, []);
+
+  const criarCupom = useCallback(async (cupom: NovoCupom) => {
+    const body = await requisicaoAutenticada("/api/admin/cupons", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(cupom),
+    });
+    if (!ehObjeto(body) || body["criado"] !== true) {
+      throw new Error("O servidor não confirmou a criação do código promocional.");
+    }
+  }, []);
+
+  const definirCupomAtivo = useCallback(async (codigo: string, ativo: boolean) => {
+    const body = await requisicaoAutenticada("/api/admin/cupons", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ codigo, ativo }),
+    });
+    if (!ehObjeto(body) || body["atualizado"] !== true) {
+      throw new Error("O servidor não confirmou a atualização do código promocional.");
+    }
+  }, []);
+
+  const excluirCupom = useCallback(async (codigo: string) => {
+    const body = await requisicaoAutenticada(
+      `/api/admin/cupons?codigo=${encodeURIComponent(codigo)}`,
+      { method: "DELETE" },
+    );
+    if (!ehObjeto(body) || body["excluido"] !== true) {
+      throw new Error("O servidor não confirmou a exclusão do código promocional.");
+    }
+  }, []);
+
   const valor = useMemo<Portal>(
     () => ({
       ...dados,
@@ -703,6 +798,11 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       revogarAcesso,
       listarConfiguracoesPreco,
       salvarConfiguracaoPreco,
+      validarCupom,
+      listarCupons,
+      criarCupom,
+      definirCupomAtivo,
+      excluirCupom,
       concluirEtapa,
       registrarProva,
       salvarCurso,
@@ -740,6 +840,11 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       revogarAcesso,
       listarConfiguracoesPreco,
       salvarConfiguracaoPreco,
+      validarCupom,
+      listarCupons,
+      criarCupom,
+      definirCupomAtivo,
+      excluirCupom,
       concluirEtapa,
       registrarProva,
       salvarCurso,

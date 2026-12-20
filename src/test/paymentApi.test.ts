@@ -16,6 +16,8 @@ import { handlePaymentApi } from "@/lib/paymentApi.server";
 function criarAdminFake(
   configCurso: { preco: number; gratuito: boolean } | null = null,
   matriculaExistente: { status: string; nome_certificado: string } | null = null,
+  cupomExistente: { codigo: string; desconto_percentual: number; ativo: boolean } | null = null,
+  matriculaPendente: { valor?: number; valor_pago?: number; cupom_codigo?: string | null } = {},
 ) {
   let updateStarted = false;
   let updateReturned = false;
@@ -52,6 +54,8 @@ function criarAdminFake(
                       curso_id: "excel-do-zero",
                       status: "pago",
                       valor: updateValues["valor"],
+                      valor_pago: updateValues["valor_pago"],
+                      cupom_codigo: updateValues["cupom_codigo"],
                       mp_payment_id: updateValues["mp_payment_id"],
                       updated_at: updateValues["updated_at"],
                     },
@@ -72,8 +76,18 @@ function criarAdminFake(
     if (colunasConsultadas === "status,nome_certificado") {
       return { data: matriculaExistente, error: null };
     }
-    if (colunasConsultadas === "valor") {
-      return { data: { valor: cursoPadrao?.preco }, error: null };
+    if (colunasConsultadas === "codigo,desconto_percentual,ativo") {
+      return { data: cupomExistente, error: null };
+    }
+    if (colunasConsultadas === "valor,valor_pago,cupom_codigo") {
+      return {
+        data: {
+          valor: matriculaPendente.valor ?? cursoPadrao?.preco,
+          valor_pago: matriculaPendente.valor_pago ?? null,
+          cupom_codigo: matriculaPendente.cupom_codigo ?? null,
+        },
+        error: null,
+      };
     }
     return { data: null, error: null };
   });
@@ -151,6 +165,8 @@ describe("API de pagamento", () => {
         curso_id: curso.id,
         status: "pendente",
         valor: curso.preco,
+        valor_pago: curso.preco,
+        cupom_codigo: null,
       }),
       { onConflict: "user_id,curso_id" },
     );
@@ -162,7 +178,12 @@ describe("API de pagamento", () => {
       back_urls: { success: string; failure: string; pending: string };
       notification_url: string;
       external_reference: string;
-      metadata: { curso_id: string; email: string };
+      metadata: {
+        curso_id: string;
+        email: string;
+        cupom_codigo: string | null;
+        valor_pago: number;
+      };
       auto_return: string;
     };
     expect(preference.items[0]?.unit_price).toBe(curso.preco);
@@ -181,8 +202,15 @@ describe("API de pagamento", () => {
       failure: `https://cursos.example/?pagamento=erro&curso=${curso.id}`,
     });
     expect(preference.notification_url).toBe("https://cursos.example/api/webhooks/mercadopago");
-    expect(preference.external_reference).toBe(`verified-user:${curso.id}`);
-    expect(preference.metadata).toEqual({ curso_id: curso.id, email: "verified@example.com" });
+    expect(preference.external_reference).toBe(
+      `verified-user:${curso.id}:SEM-CUPOM:${curso.preco.toFixed(2)}`,
+    );
+    expect(preference.metadata).toEqual({
+      curso_id: curso.id,
+      email: "verified@example.com",
+      cupom_codigo: null,
+      valor_pago: curso.preco,
+    });
     expect(preference.auto_return).toBe("approved");
   });
 
@@ -192,6 +220,7 @@ describe("API de pagamento", () => {
       status: "revogado",
       nome_certificado: nomeCertificado,
     });
+
     fetchMock.mockResolvedValue(
       response({ init_point: "https://www.mercadopago.com.br/checkout/123" }),
     );
@@ -210,6 +239,53 @@ describe("API de pagamento", () => {
       expect.objectContaining({ nome_certificado: nomeCertificado, status: "pendente" }),
       { onConflict: "user_id,curso_id" },
     );
+  });
+
+  it("valida o cupom no servidor e grava o preço final na preferência e matrícula pendente", async () => {
+    const precoBase = 50;
+    const precoFinal = 42.5;
+    const { query } = criarAdminFake({ preco: precoBase, gratuito: false }, null, {
+      codigo: "JOAO10",
+      desconto_percentual: 15,
+      ativo: true,
+    });
+    fetchMock.mockResolvedValue(
+      response({ init_point: "https://www.mercadopago.com.br/checkout/123" }),
+    );
+
+    const result = await handlePaymentApi(
+      new Request("https://cursos.example/api/checkout/mercadopago", {
+        method: "POST",
+        headers: { authorization: "Bearer user-access-token", "content-type": "application/json" },
+        body: JSON.stringify({ cursoId: "excel-do-zero", cupom_codigo: " joao10 " }),
+      }),
+      runtimeEnv,
+    );
+
+    expect(result?.status).toBe(200);
+    expect(query.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        valor: precoFinal,
+        valor_pago: precoFinal,
+        cupom_codigo: "JOAO10",
+      }),
+      { onConflict: "user_id,curso_id" },
+    );
+    const preference = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+      items: Array<{ unit_price: number }>;
+      external_reference: string;
+      metadata: { cupom_codigo: string | null; valor_pago: number };
+    };
+    expect(preference.items[0]?.unit_price).toBe(precoFinal);
+    expect(preference.external_reference).toBe(
+      `verified-user:excel-do-zero:JOAO10:${precoFinal.toFixed(2)}`,
+    );
+    expect(preference.metadata).toEqual({
+      curso_id: "excel-do-zero",
+      email: "verified@example.com",
+      cupom_codigo: "JOAO10",
+      valor_pago: precoFinal,
+    });
   });
 
   it("não altera a matrícula quando a notificação não representa pagamento aprovado", async () => {
@@ -408,6 +484,41 @@ describe("API de pagamento", () => {
       expect.objectContaining({
         to: ["bruno005wesley@gmail.com"],
         subject: "[Nova Venda] Curso de Excel do Zero - verified@example.com",
+      }),
+    );
+  });
+
+  it("persiste o cupom e o valor com desconto ao aprovar o pagamento", async () => {
+    const precoPago = 42.5;
+    const { query } = criarAdminFake(null, null, null, {
+      valor: precoPago,
+      valor_pago: precoPago,
+      cupom_codigo: "JOAO10",
+    });
+    fetchMock.mockImplementation(() =>
+      response({
+        id: 123,
+        status: "approved",
+        external_reference: `verified-user:excel-do-zero:JOAO10:${precoPago.toFixed(2)}`,
+        transaction_amount: precoPago,
+        currency_id: "BRL",
+        metadata: { cupom_codigo: "JOAO10", valor_pago: precoPago },
+      }),
+    );
+
+    await handlePaymentApi(
+      new Request("https://cursos.example/api/webhooks/mercadopago?id=123&topic=payment", {
+        method: "POST",
+      }),
+      runtimeEnv,
+    );
+
+    expect(query.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "pago",
+        valor: precoPago,
+        valor_pago: precoPago,
+        cupom_codigo: "JOAO10",
       }),
     );
   });

@@ -1,6 +1,13 @@
 import { catalogoInicial } from "@/data/catalogo";
 import { emailEhAdmin, EMAIL_ADMIN_PADRAO } from "@/data/adminAuth";
 import {
+  codigoCupomValido,
+  normalizarCodigoCupom,
+  type CupomAplicado,
+  type CupomDesempenho,
+  type NovoCupom,
+} from "@/data/cupons";
+import {
   validarConfiguracoesPreco,
   type ConfiguracaoPrecoAdmin,
   type ConfiguracaoPrecoCurso,
@@ -37,8 +44,26 @@ function isMatriculaPagamento(value: unknown): value is MatriculaPagamento {
     (typeof value["updated_at"] === "string" || value["updated_at"] === null) &&
     (value["nome_certificado"] === undefined ||
       typeof value["nome_certificado"] === "string" ||
-      value["nome_certificado"] === null)
+      value["nome_certificado"] === null) &&
+    (value["cupom_codigo"] === undefined ||
+      typeof value["cupom_codigo"] === "string" ||
+      value["cupom_codigo"] === null) &&
+    (value["valor_pago"] === undefined ||
+      typeof value["valor_pago"] === "number" ||
+      value["valor_pago"] === null)
   );
+}
+
+function numeroFinito(value: unknown): number | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  if (typeof value === "string" && !value.trim()) return null;
+  const numero = Number(value);
+  return Number.isFinite(numero) ? numero : null;
+}
+
+function percentualValido(value: unknown, maximo: number): number | null {
+  const percentual = numeroFinito(value);
+  return percentual !== null && percentual >= 0 && percentual <= maximo ? percentual : null;
 }
 
 type AdminClient = Awaited<ReturnType<typeof createSupabaseAdmin>>;
@@ -429,7 +454,7 @@ async function liberarAcesso(request: Request, admin: AdminClient): Promise<Resp
   const agora = new Date().toISOString();
   const { data: atuais, error: consultaError } = await admin
     .from("matriculas")
-    .select("curso_id,status,valor,mp_payment_id,nome_certificado")
+    .select("curso_id,status,valor,valor_pago,cupom_codigo,mp_payment_id,nome_certificado")
     .eq("user_id", usuario.id)
     .in(
       "curso_id",
@@ -450,6 +475,12 @@ async function liberarAcesso(request: Request, admin: AdminClient): Promise<Resp
         typeof row["curso_id"] === "string" &&
         typeof row["status"] === "string" &&
         (typeof row["valor"] === "number" || row["valor"] === null) &&
+        (row["valor_pago"] === undefined ||
+          typeof row["valor_pago"] === "number" ||
+          row["valor_pago"] === null) &&
+        (row["cupom_codigo"] === undefined ||
+          typeof row["cupom_codigo"] === "string" ||
+          row["cupom_codigo"] === null) &&
         (typeof row["mp_payment_id"] === "string" || row["mp_payment_id"] === null) &&
         (row["nome_certificado"] === undefined ||
           typeof row["nome_certificado"] === "string" ||
@@ -466,6 +497,9 @@ async function liberarAcesso(request: Request, admin: AdminClient): Promise<Resp
     curso_id: curso.id,
     status: "pago",
     valor: matriculasAtuais.get(curso.id)?.valor ?? 0,
+    valor_pago:
+      matriculasAtuais.get(curso.id)?.valor_pago ?? matriculasAtuais.get(curso.id)?.valor ?? 0,
+    cupom_codigo: matriculasAtuais.get(curso.id)?.cupom_codigo ?? null,
     mp_payment_id: matriculasAtuais.get(curso.id)?.mp_payment_id ?? null,
     nome_certificado: matriculasAtuais.get(curso.id)?.nome_certificado ?? null,
     updated_at: agora,
@@ -563,6 +597,217 @@ async function salvarConfiguracaoAdmin(request: Request, admin: AdminClient): Pr
   }
 
   return jsonResponse({ configuracao });
+}
+
+async function validarCupomPublico(request: Request, runtimeEnv: unknown): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Corpo JSON inválido." }, 400);
+  }
+  if (!isRecord(body) || typeof body["codigo"] !== "string") {
+    return jsonResponse({ error: "Informe um código promocional." }, 400);
+  }
+
+  const codigo = normalizarCodigoCupom(body["codigo"]);
+  if (!codigoCupomValido(codigo)) {
+    return jsonResponse({ error: "Código promocional inválido ou inativo." }, 404);
+  }
+
+  let admin: AdminClient;
+  try {
+    admin = await createSupabaseAdmin(runtimeEnv);
+  } catch (error) {
+    console.error("Supabase administrativo indisponível para validar o cupom.", error);
+    return jsonResponse({ error: "Supabase não configurado corretamente no servidor." }, 500);
+  }
+
+  const { data, error } = await admin
+    .from("cupons")
+    .select("codigo,desconto_percentual,ativo")
+    .eq("codigo", codigo)
+    .eq("ativo", true)
+    .maybeSingle();
+  if (error) {
+    console.error("Não foi possível consultar o código promocional.", error);
+    return jsonResponse({ error: "Não foi possível validar o código promocional." }, 502);
+  }
+  const desconto = data ? percentualValido(data.desconto_percentual, 95) : null;
+  if (!data || data.codigo !== codigo || data.ativo !== true || desconto === null) {
+    return jsonResponse({ error: "Código promocional inválido ou inativo." }, 404);
+  }
+
+  const cupom: CupomAplicado = { codigo, desconto_percentual: desconto };
+  return jsonResponse({ cupom });
+}
+
+async function listarCuponsAdmin(admin: AdminClient): Promise<Response> {
+  const { data: cupons, error: erroCupons } = await admin
+    .from("cupons")
+    .select("codigo,vendedor_nome,desconto_percentual,comissao_percentual,ativo,created_at")
+    .order("created_at", { ascending: false });
+  if (erroCupons) {
+    console.error("Não foi possível listar os códigos promocionais.", erroCupons);
+    return jsonResponse({ error: "Não foi possível carregar os códigos promocionais." }, 502);
+  }
+  if (!cupons?.length) return jsonResponse({ cupons: [] });
+
+  const vendas: unknown[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await admin
+      .from("matriculas")
+      .select("cupom_codigo,valor_pago")
+      .eq("status", "pago")
+      .order("id", { ascending: true })
+      .range(offset, offset + 999);
+    if (error) {
+      console.error("Não foi possível carregar as vendas dos cupons.", error);
+      return jsonResponse({ error: "Não foi possível calcular o desempenho dos códigos." }, 502);
+    }
+    const pagina = data ?? [];
+    vendas.push(...pagina);
+    if (pagina.length < 1000) break;
+  }
+
+  const agregados = new Map<string, { vendas: number; totalCentavos: number }>();
+  for (const venda of vendas) {
+    if (!isRecord(venda) || typeof venda["cupom_codigo"] !== "string") continue;
+    const codigo = normalizarCodigoCupom(venda["cupom_codigo"]);
+    const valor = numeroFinito(venda["valor_pago"]);
+    if (!codigoCupomValido(codigo) || valor === null || valor < 0) {
+      console.error("Uma matrícula paga possui dados inválidos de cupom ou valor pago.");
+      return jsonResponse(
+        { error: "Existem dados inválidos nas vendas associadas aos cupons." },
+        502,
+      );
+    }
+    const atual = agregados.get(codigo) ?? { vendas: 0, totalCentavos: 0 };
+    atual.vendas += 1;
+    atual.totalCentavos += Math.round(valor * 100);
+    agregados.set(codigo, atual);
+  }
+
+  const resultado: CupomDesempenho[] = [];
+  for (const item of cupons) {
+    if (
+      !isRecord(item) ||
+      typeof item["codigo"] !== "string" ||
+      typeof item["vendedor_nome"] !== "string" ||
+      typeof item["ativo"] !== "boolean"
+    ) {
+      console.error("O Supabase retornou um código promocional inválido.");
+      return jsonResponse({ error: "A resposta dos códigos promocionais é inválida." }, 502);
+    }
+    const desconto = percentualValido(item["desconto_percentual"], 95);
+    const comissao = percentualValido(item["comissao_percentual"], 100);
+    const codigo = normalizarCodigoCupom(item["codigo"]);
+    if (!codigoCupomValido(codigo) || desconto === null || comissao === null) {
+      console.error("O Supabase retornou percentuais inválidos em um código promocional.");
+      return jsonResponse({ error: "A configuração de um código promocional é inválida." }, 502);
+    }
+    const agregado = agregados.get(codigo) ?? { vendas: 0, totalCentavos: 0 };
+    resultado.push({
+      codigo,
+      vendedor_nome: item["vendedor_nome"],
+      desconto_percentual: desconto,
+      comissao_percentual: comissao,
+      ativo: item["ativo"],
+      created_at: typeof item["created_at"] === "string" ? item["created_at"] : null,
+      vendas: agregado.vendas,
+      total_faturado: agregado.totalCentavos / 100,
+      comissao_a_pagar: Math.round((agregado.totalCentavos * comissao) / 100) / 100,
+    });
+  }
+  return jsonResponse({ cupons: resultado });
+}
+
+async function criarCupom(request: Request, admin: AdminClient): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Corpo JSON inválido." }, 400);
+  }
+  if (
+    !isRecord(body) ||
+    typeof body["codigo"] !== "string" ||
+    typeof body["vendedor_nome"] !== "string"
+  ) {
+    return jsonResponse({ error: "Informe o código, o vendedor e os percentuais do cupom." }, 400);
+  }
+  const codigo = normalizarCodigoCupom(body["codigo"]);
+  const vendedorNome = body["vendedor_nome"].trim().replace(/\s+/g, " ");
+  const desconto = percentualValido(body["desconto_percentual"], 95);
+  const comissao = percentualValido(body["comissao_percentual"], 100);
+  if (!codigoCupomValido(codigo)) {
+    return jsonResponse({ error: "O código deve conter de 3 a 32 letras ou números." }, 400);
+  }
+  if (
+    vendedorNome.length < 2 ||
+    vendedorNome.length > 120 ||
+    desconto === null ||
+    comissao === null
+  ) {
+    return jsonResponse({ error: "Informe vendedor e percentuais válidos." }, 400);
+  }
+
+  const novoCupom: NovoCupom = {
+    codigo,
+    vendedor_nome: vendedorNome,
+    desconto_percentual: desconto,
+    comissao_percentual: comissao,
+  };
+  const { error } = await admin.from("cupons").insert({ ...novoCupom, ativo: true });
+  if (error) {
+    if (error.code === "23505") {
+      return jsonResponse({ error: "Já existe um código promocional com esse nome." }, 409);
+    }
+    console.error("Não foi possível criar o código promocional.", error);
+    return jsonResponse({ error: "Não foi possível criar o código promocional." }, 502);
+  }
+  return jsonResponse({ criado: true, codigo });
+}
+
+async function atualizarStatusCupom(request: Request, admin: AdminClient): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Corpo JSON inválido." }, 400);
+  }
+  if (!isRecord(body) || typeof body["codigo"] !== "string" || typeof body["ativo"] !== "boolean") {
+    return jsonResponse({ error: "Informe o código e o status do cupom." }, 400);
+  }
+  const codigo = normalizarCodigoCupom(body["codigo"]);
+  if (!codigoCupomValido(codigo)) {
+    return jsonResponse({ error: "Código promocional inválido." }, 400);
+  }
+  const { data, error } = await admin
+    .from("cupons")
+    .update({ ativo: body["ativo"] })
+    .eq("codigo", codigo)
+    .select("codigo");
+  if (error) {
+    console.error("Não foi possível atualizar o status do código promocional.", error);
+    return jsonResponse({ error: "Não foi possível atualizar o código promocional." }, 502);
+  }
+  if (!data?.length) return jsonResponse({ error: "Código promocional não encontrado." }, 404);
+  return jsonResponse({ atualizado: true, codigo, ativo: body["ativo"] });
+}
+
+async function excluirCupom(request: Request, admin: AdminClient): Promise<Response> {
+  const codigo = normalizarCodigoCupom(new URL(request.url).searchParams.get("codigo") ?? "");
+  if (!codigoCupomValido(codigo)) {
+    return jsonResponse({ error: "Informe um código promocional válido." }, 400);
+  }
+  const { data, error } = await admin.from("cupons").delete().eq("codigo", codigo).select("codigo");
+  if (error) {
+    console.error("Não foi possível excluir o código promocional.", error);
+    return jsonResponse({ error: "Não foi possível excluir o código promocional." }, 502);
+  }
+  if (!data?.length) return jsonResponse({ error: "Código promocional não encontrado." }, 404);
+  return jsonResponse({ excluido: true, codigo });
 }
 
 async function corrigirNomeCertificado(
@@ -692,6 +937,22 @@ export async function handleAdminApi(
   runtimeEnv: unknown,
 ): Promise<Response | null> {
   const url = new URL(request.url);
+  const isValidacaoCupomPath = url.pathname === "/api/cupons/validar";
+  if (isValidacaoCupomPath) {
+    if (request.method !== "POST") {
+      return new Response(null, {
+        status: 405,
+        headers: { allow: "POST", "cache-control": "no-store" },
+      });
+    }
+    try {
+      return await validarCupomPublico(request, runtimeEnv);
+    } catch (error) {
+      console.error("Falha inesperada ao validar um código promocional.", error);
+      return jsonResponse({ error: "Não foi possível validar o código promocional." }, 500);
+    }
+  }
+
   if (url.pathname === "/api/cursos-config") {
     if (request.method !== "GET") {
       return new Response(null, {
@@ -710,12 +971,14 @@ export async function handleAdminApi(
 
   const isMatriculasPath = url.pathname === "/api/admin/matriculas";
   const isCursosConfigPath = url.pathname === "/api/admin/cursos-config";
+  const isCuponsPath = url.pathname === "/api/admin/cupons";
   const isCorrecaoNomePath = url.pathname === "/api/admin/aluno-nome";
   const isAlunoMatriculasPath = url.pathname === "/api/aluno/matriculas";
   const isAlunoNomeCertificadoPath = url.pathname === "/api/aluno/certificado/nome";
   if (
     !isMatriculasPath &&
     !isCursosConfigPath &&
+    !isCuponsPath &&
     !isCorrecaoNomePath &&
     !isAlunoMatriculasPath &&
     !isAlunoNomeCertificadoPath
@@ -730,6 +993,11 @@ export async function handleAdminApi(
       request.method !== "POST" &&
       request.method !== "DELETE") ||
     (isCursosConfigPath && request.method !== "GET" && request.method !== "PUT") ||
+    (isCuponsPath &&
+      request.method !== "GET" &&
+      request.method !== "POST" &&
+      request.method !== "PATCH" &&
+      request.method !== "DELETE") ||
     (isCorrecaoNomePath && request.method !== "POST")
   ) {
     return new Response(null, {
@@ -743,7 +1011,9 @@ export async function handleAdminApi(
               ? "GET, POST, DELETE"
               : isCursosConfigPath
                 ? "GET, PUT"
-                : "POST",
+                : isCuponsPath
+                  ? "GET, POST, PATCH, DELETE"
+                  : "POST",
         "cache-control": "no-store",
       },
     });
@@ -767,6 +1037,12 @@ export async function handleAdminApi(
       if (request.method === "POST") return await liberarAcesso(request, auth.admin);
       return await revogarAcesso(request, auth.admin);
     }
+    if (isCuponsPath) {
+      if (request.method === "GET") return await listarCuponsAdmin(auth.admin);
+      if (request.method === "POST") return await criarCupom(request, auth.admin);
+      if (request.method === "PATCH") return await atualizarStatusCupom(request, auth.admin);
+      return await excluirCupom(request, auth.admin);
+    }
     if (isCorrecaoNomePath) {
       return await corrigirNomeCertificado(request, runtimeEnv, auth.admin);
     }
@@ -774,6 +1050,6 @@ export async function handleAdminApi(
     return await salvarConfiguracaoAdmin(request, auth.admin);
   } catch (error) {
     console.error("Falha inesperada na API administrativa.", error);
-    return jsonResponse({ error: "Ocorreu um erro ao consultar as matrículas." }, 500);
+    return jsonResponse({ error: "Ocorreu um erro na API administrativa." }, 500);
   }
 }

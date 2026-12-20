@@ -17,6 +17,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { emailEhAdmin } from "@/data/adminAuth";
+import {
+  codigoCupomValido,
+  normalizarCodigoCupom,
+  type CupomDesempenho,
+  type NovoCupom,
+} from "@/data/cupons";
 import type { ConfiguracaoPrecoAdmin } from "@/data/cursoConfig";
 import { deliverFile } from "@/data/download";
 import { gerarCodigoRecibo } from "@/data/recibo";
@@ -75,6 +81,10 @@ function PainelAdmin() {
     listarConfiguracoesPreco,
     salvarConfiguracaoPreco,
     corrigirNomeCertificadoAluno,
+    listarCupons,
+    criarCupom,
+    definirCupomAtivo,
+    excluirCupom,
   } = usePortal();
   const navegar = useNavigate();
   const autorizado = Boolean(authUserId && emailEhAdmin(authEmail));
@@ -96,6 +106,14 @@ function PainelAdmin() {
   const [salvandoNomeCertificado, setSalvandoNomeCertificado] = useState(false);
   const [matriculasRecentes, setMatriculasRecentes] = useState<MatriculaPagamento[] | null>(null);
   const [carregandoRecentes, setCarregandoRecentes] = useState(false);
+  const [cupons, setCupons] = useState<CupomDesempenho[] | null>(null);
+  const [carregandoCupons, setCarregandoCupons] = useState(false);
+  const [salvandoCupom, setSalvandoCupom] = useState(false);
+  const [acaoCupom, setAcaoCupom] = useState<string | null>(null);
+  const [codigoNovoCupom, setCodigoNovoCupom] = useState("");
+  const [vendedorNovoCupom, setVendedorNovoCupom] = useState("");
+  const [descontoNovoCupom, setDescontoNovoCupom] = useState("10");
+  const [comissaoNovoCupom, setComissaoNovoCupom] = useState("30");
   const arquivo = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -153,6 +171,30 @@ function PainelAdmin() {
       ativo = false;
     };
   }, [autorizado, listarMatriculasRecentes, pronto]);
+
+  useEffect(() => {
+    if (!pronto || !autorizado) return;
+    let ativo = true;
+    setCarregandoCupons(true);
+    void listarCupons()
+      .then((lista) => {
+        if (ativo) setCupons(lista);
+      })
+      .catch((error: unknown) => {
+        if (ativo) {
+          const mensagem = error instanceof Error ? error.message : "Erro desconhecido.";
+          toast.error(`Não foi possível carregar os códigos promocionais: ${mensagem}`);
+          setCupons(null);
+        }
+      })
+      .finally(() => {
+        if (ativo) setCarregandoCupons(false);
+      });
+
+    return () => {
+      ativo = false;
+    };
+  }, [autorizado, listarCupons, pronto]);
 
   function exportar() {
     const blob = new Blob([exportarBackup()], { type: "application/json" });
@@ -271,6 +313,78 @@ function PainelAdmin() {
     }
   }
 
+  async function submeterNovoCupom(evento: FormEvent<HTMLFormElement>) {
+    evento.preventDefault();
+    const codigo = normalizarCodigoCupom(codigoNovoCupom);
+    const vendedorNome = vendedorNovoCupom.trim().replace(/\s+/g, " ");
+    const desconto = Number(descontoNovoCupom);
+    const comissao = Number(comissaoNovoCupom);
+    if (!codigoCupomValido(codigo)) {
+      toast.error("O código deve conter de 3 a 32 letras ou números.");
+      return;
+    }
+    if (
+      vendedorNome.length < 2 ||
+      !Number.isFinite(desconto) ||
+      desconto < 0 ||
+      desconto > 95 ||
+      !Number.isFinite(comissao) ||
+      comissao < 0 ||
+      comissao > 100
+    ) {
+      toast.error("Informe o vendedor, desconto de 0 a 95% e comissão de 0 a 100%.");
+      return;
+    }
+
+    const novoCupom: NovoCupom = {
+      codigo,
+      vendedor_nome: vendedorNome,
+      desconto_percentual: desconto,
+      comissao_percentual: comissao,
+    };
+    setSalvandoCupom(true);
+    try {
+      await criarCupom(novoCupom);
+      setCupons(await listarCupons());
+      setCodigoNovoCupom("");
+      setVendedorNovoCupom("");
+      toast.success(`Código ${codigo} criado.`);
+    } catch (error) {
+      const mensagem = error instanceof Error ? error.message : "Erro desconhecido.";
+      toast.error(`Não foi possível criar o código promocional: ${mensagem}`);
+    } finally {
+      setSalvandoCupom(false);
+    }
+  }
+
+  async function alternarCupom(cupom: CupomDesempenho) {
+    setAcaoCupom(cupom.codigo);
+    try {
+      await definirCupomAtivo(cupom.codigo, !cupom.ativo);
+      setCupons(await listarCupons());
+      toast.success(`Código ${cupom.codigo} ${cupom.ativo ? "desativado" : "ativado"}.`);
+    } catch (error) {
+      const mensagem = error instanceof Error ? error.message : "Erro desconhecido.";
+      toast.error(`Não foi possível atualizar o código ${cupom.codigo}: ${mensagem}`);
+    } finally {
+      setAcaoCupom(null);
+    }
+  }
+
+  async function removerCupom(cupom: CupomDesempenho) {
+    setAcaoCupom(cupom.codigo);
+    try {
+      await excluirCupom(cupom.codigo);
+      setCupons(await listarCupons());
+      toast.success(`Código ${cupom.codigo} excluído.`);
+    } catch (error) {
+      const mensagem = error instanceof Error ? error.message : "Erro desconhecido.";
+      toast.error(`Não foi possível excluir o código ${cupom.codigo}: ${mensagem}`);
+    } finally {
+      setAcaoCupom(null);
+    }
+  }
+
   async function revogarMatricula(matricula: MatriculaPagamento) {
     try {
       await revogarAcesso(matricula.id);
@@ -345,6 +459,151 @@ function PainelAdmin() {
             {salvandoNomeCertificado ? "Atualizando…" : "Atualizar Nome do Certificado"}
           </Button>
         </form>
+      </section>
+
+      <section className="mt-8 rounded-2xl border bg-card p-5">
+        <h2 className="text-2xl font-semibold">
+          Códigos Promocionais &amp; Comissões de Vendedores
+        </h2>
+        <p className="mt-2 text-sm text-muted-foreground">
+          Crie cupons de desconto e acompanhe vendas pagas e comissões calculadas sobre o valor
+          efetivamente recebido.
+        </p>
+        <form
+          className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-[1.2fr_1.5fr_1fr_1fr_auto]"
+          onSubmit={(evento) => void submeterNovoCupom(evento)}
+        >
+          <label className="grid gap-1 text-sm font-medium">
+            Código do cupom
+            <Input
+              value={codigoNovoCupom}
+              onChange={(evento) => setCodigoNovoCupom(normalizarCodigoCupom(evento.target.value))}
+              placeholder="CARLOS15"
+              maxLength={32}
+              required
+              disabled={salvandoCupom}
+            />
+          </label>
+          <label className="grid gap-1 text-sm font-medium">
+            Nome do vendedor
+            <Input
+              value={vendedorNovoCupom}
+              onChange={(evento) => setVendedorNovoCupom(evento.target.value)}
+              placeholder="Carlos Silva"
+              maxLength={120}
+              required
+              disabled={salvandoCupom}
+            />
+          </label>
+          <label className="grid gap-1 text-sm font-medium">
+            Desconto para aluno (%)
+            <Input
+              type="number"
+              min="0"
+              max="95"
+              step="0.01"
+              value={descontoNovoCupom}
+              onChange={(evento) => setDescontoNovoCupom(evento.target.value)}
+              required
+              disabled={salvandoCupom}
+            />
+          </label>
+          <label className="grid gap-1 text-sm font-medium">
+            Comissão vendedor (%)
+            <Input
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              value={comissaoNovoCupom}
+              onChange={(evento) => setComissaoNovoCupom(evento.target.value)}
+              required
+              disabled={salvandoCupom}
+            />
+          </label>
+          <Button className="self-end" type="submit" disabled={salvandoCupom}>
+            {salvandoCupom ? "Criando…" : "Criar Código Promocional"}
+          </Button>
+        </form>
+
+        <h3 className="mt-8 text-lg font-semibold">Desempenho e pagamento por código</h3>
+        {carregandoCupons ? (
+          <p className="mt-3 text-sm text-muted-foreground">Carregando códigos promocionais…</p>
+        ) : cupons === null ? (
+          <p role="alert" className="mt-3 text-sm text-destructive">
+            Não foi possível carregar o relatório de cupons.
+          </p>
+        ) : cupons.length === 0 ? (
+          <p className="mt-3 text-sm text-muted-foreground">
+            Nenhum código promocional cadastrado.
+          </p>
+        ) : (
+          <ul className="mt-3 divide-y rounded-xl border">
+            {cupons.map((cupom) => (
+              <li
+                key={cupom.codigo}
+                className="grid gap-4 p-4 lg:grid-cols-[minmax(0,1.3fr)_repeat(4,minmax(7rem,1fr))_auto]"
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold">
+                    {cupom.codigo} · {cupom.vendedor_nome}
+                  </p>
+                  <p className="text-sm text-muted-foreground">
+                    Desconto {cupom.desconto_percentual}% · Comissão {cupom.comissao_percentual}%
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {cupom.ativo ? "Ativo" : "Inativo"}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Vendas pagas</p>
+                  <p className="font-medium">{cupom.vendas}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Total faturado</p>
+                  <p className="font-medium">{formatarPreco(cupom.total_faturado)}</p>
+                </div>
+                <div className="lg:col-span-2">
+                  <p className="text-xs text-muted-foreground">Comissão a pagar</p>
+                  <p className="font-semibold text-primary">
+                    {formatarPreco(cupom.comissao_a_pagar)}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2 lg:justify-end">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={acaoCupom !== null || salvandoCupom}
+                    onClick={() => void alternarCupom(cupom)}
+                  >
+                    {acaoCupom === cupom.codigo
+                      ? "Salvando…"
+                      : cupom.ativo
+                        ? "Desativar"
+                        : "Ativar"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={acaoCupom !== null || salvandoCupom}
+                    onClick={() =>
+                      setConfirmacao({
+                        titulo: "Excluir código promocional?",
+                        texto: `O código ${cupom.codigo} será removido. As vendas e matrículas existentes serão preservadas.`,
+                        botao: "Excluir código",
+                        acao: () => void removerCupom(cupom),
+                      })
+                    }
+                  >
+                    Excluir
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <section className="mt-8 rounded-2xl border bg-card p-5">

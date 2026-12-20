@@ -1,4 +1,5 @@
 import { catalogoInicial } from "@/data/catalogo";
+import { codigoCupomValido, normalizarCodigoCupom } from "@/data/cupons";
 import { gerarCodigoRecibo, type MatriculaPagamento } from "@/data/recibo";
 import { createSupabaseAdmin, getServerEnv } from "@/lib/supabaseAdmin";
 
@@ -20,6 +21,45 @@ function jsonResponse(body: JsonRecord, status = 200): Response {
 
 function apiError(message: string, status: number): Response {
   return jsonResponse({ error: message }, status);
+}
+
+function numeroFinito(value: unknown): number | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  if (typeof value === "string" && !value.trim()) return null;
+  const numero = Number(value);
+  return Number.isFinite(numero) ? numero : null;
+}
+
+async function consultarCupomAtivo(
+  admin: Awaited<ReturnType<typeof createSupabaseAdmin>>,
+  codigo: string,
+): Promise<{ codigo: string; desconto: number } | null> {
+  const normalizado = normalizarCodigoCupom(codigo);
+  const { data, error } = await admin
+    .from("cupons")
+    .select("codigo,desconto_percentual,ativo")
+    .eq("codigo", normalizado)
+    .eq("ativo", true)
+    .maybeSingle();
+  if (error) {
+    console.error("Não foi possível validar o código promocional no Supabase.", error);
+    throw new Error("Não foi possível validar o código promocional.");
+  }
+  if (!data) return null;
+
+  const desconto = numeroFinito(data.desconto_percentual);
+  if (
+    typeof data.codigo !== "string" ||
+    data.codigo !== normalizado ||
+    data.ativo !== true ||
+    desconto === null ||
+    desconto < 0 ||
+    desconto > 95
+  ) {
+    console.error("O Supabase retornou dados inválidos para um código promocional.");
+    throw new Error("Os dados deste código promocional são inválidos.");
+  }
+  return { codigo: normalizado, desconto };
 }
 
 function paymentToken(runtimeEnv: unknown): Promise<string | undefined> {
@@ -146,6 +186,15 @@ async function checkout(request: Request, runtimeEnv: unknown): Promise<Response
   if (!isRecord(body) || typeof body["cursoId"] !== "string" || !body["cursoId"]) {
     return apiError("Informe um curso válido.", 400);
   }
+  const cupomInformado = body["cupom_codigo"];
+  if (cupomInformado !== undefined && typeof cupomInformado !== "string") {
+    return apiError("Informe um código promocional válido.", 400);
+  }
+  const codigoCupom =
+    typeof cupomInformado === "string" ? normalizarCodigoCupom(cupomInformado) : "";
+  if (codigoCupom && !codigoCupomValido(codigoCupom)) {
+    return apiError("Informe um código promocional válido.", 400);
+  }
 
   const curso = catalogoInicial().find((item) => item.id === body["cursoId"]);
   if (!curso) return apiError("Curso não encontrado no catálogo.", 404);
@@ -207,6 +256,7 @@ async function checkout(request: Request, runtimeEnv: unknown): Promise<Response
   }
   const gratuito = configCurso?.gratuito === true || preco <= 0;
   if (gratuito) {
+    if (codigoCupom) return apiError("Cupons só podem ser usados em cursos pagos.", 400);
     const { error: matriculaGratisError } = await admin.from("matriculas").upsert(
       {
         user_id: user.id,
@@ -214,6 +264,8 @@ async function checkout(request: Request, runtimeEnv: unknown): Promise<Response
         curso_id: curso.id,
         status: "pago",
         valor: 0,
+        valor_pago: 0,
+        cupom_codigo: null,
         mp_payment_id: null,
         nome_certificado: matriculaExistente?.nome_certificado ?? null,
         updated_at: new Date().toISOString(),
@@ -232,13 +284,32 @@ async function checkout(request: Request, runtimeEnv: unknown): Promise<Response
   if (!token) return apiError("Mercado Pago não configurado no servidor.", 500);
   if (preco <= 0) return apiError("O preço do curso precisa ser maior que zero.", 400);
 
+  let cupomAplicado: { codigo: string; desconto: number } | null = null;
+  if (codigoCupom) {
+    try {
+      cupomAplicado = await consultarCupomAtivo(admin, codigoCupom);
+    } catch (error) {
+      return apiError(
+        error instanceof Error ? error.message : "Não foi possível validar o código promocional.",
+        502,
+      );
+    }
+    if (!cupomAplicado) return apiError("Código promocional inválido ou inativo.", 404);
+  }
+  const precoFinal = Number((preco * (1 - (cupomAplicado?.desconto ?? 0) / 100)).toFixed(2));
+  if (!Number.isFinite(precoFinal) || precoFinal <= 0) {
+    return apiError("O desconto não pode reduzir o valor do curso a zero.", 400);
+  }
+
   const { error: matriculaError } = await admin.from("matriculas").upsert(
     {
       user_id: user.id,
       user_email: user.email,
       curso_id: curso.id,
       status: "pendente",
-      valor: preco,
+      valor: precoFinal,
+      valor_pago: precoFinal,
+      cupom_codigo: cupomAplicado?.codigo ?? null,
       mp_payment_id: null,
       nome_certificado: matriculaExistente?.nome_certificado ?? null,
       updated_at: new Date().toISOString(),
@@ -273,12 +344,17 @@ async function checkout(request: Request, runtimeEnv: unknown): Promise<Response
             title: curso.titulo,
             quantity: 1,
             currency_id: "BRL",
-            unit_price: Number(preco),
+            unit_price: precoFinal,
           },
         ],
         payer: { email: user.email },
-        external_reference: `${user.id}:${curso.id}`,
-        metadata: { curso_id: curso.id, email: user.email },
+        external_reference: `${user.id}:${curso.id}:${cupomAplicado?.codigo ?? "SEM-CUPOM"}:${precoFinal.toFixed(2)}`,
+        metadata: {
+          curso_id: curso.id,
+          email: user.email,
+          cupom_codigo: cupomAplicado?.codigo ?? null,
+          valor_pago: precoFinal,
+        },
         notification_url: `${origin}/api/webhooks/mercadopago`,
         back_urls: {
           success: `${origin}/?pagamento=sucesso&curso=${encodeURIComponent(curso.id)}`,
@@ -389,14 +465,16 @@ async function webhook(request: Request, runtimeEnv: unknown): Promise<Response>
     return jsonResponse({ received: true });
 
   const reference = payment["external_reference"];
-  const amount = payment["transaction_amount"];
+  const metadata = isRecord(payment["metadata"]) ? payment["metadata"] : {};
+  const amount =
+    numeroFinito(payment["transaction_amount"]) ?? numeroFinito(metadata["valor_pago"]);
   const currency = payment["currency_id"];
   const referenceParts = typeof reference === "string" ? reference.split(":") : [];
   if (
-    referenceParts.length !== 2 ||
+    (referenceParts.length !== 2 && referenceParts.length !== 4) ||
     !referenceParts[0] ||
     !referenceParts[1] ||
-    typeof amount !== "number" ||
+    amount === null ||
     currency !== "BRL"
   ) {
     console.error("Pagamento aprovado sem referência, valor ou moeda válidos.");
@@ -404,6 +482,29 @@ async function webhook(request: Request, runtimeEnv: unknown): Promise<Response>
   }
 
   const [userId, cursoId] = referenceParts;
+  const codigoReferencia =
+    referenceParts.length === 4 && referenceParts[2] !== "SEM-CUPOM"
+      ? normalizarCodigoCupom(referenceParts[2] ?? "")
+      : null;
+  const valorReferencia = referenceParts.length === 4 ? numeroFinito(referenceParts[3]) : null;
+  const codigoMetadata =
+    typeof metadata["cupom_codigo"] === "string"
+      ? normalizarCodigoCupom(metadata["cupom_codigo"])
+      : null;
+  const valorMetadata = numeroFinito(metadata["valor_pago"]);
+  if (
+    (referenceParts.length === 4 &&
+      ((referenceParts[2] !== "SEM-CUPOM" && !codigoCupomValido(codigoReferencia ?? "")) ||
+        valorReferencia === null)) ||
+    (codigoMetadata !== null && !codigoCupomValido(codigoMetadata)) ||
+    (codigoReferencia !== null && codigoMetadata !== null && codigoReferencia !== codigoMetadata) ||
+    (valorMetadata !== null && Math.round(amount * 100) !== Math.round(valorMetadata * 100)) ||
+    (valorReferencia !== null && Math.round(amount * 100) !== Math.round(valorReferencia * 100))
+  ) {
+    console.error("Os metadados do pagamento aprovado não correspondem à referência.");
+    return jsonResponse({ received: true });
+  }
+
   const curso = catalogoInicial().find((item) => item.id === cursoId);
   if (!curso) {
     console.error("Pagamento aprovado referencia um curso inexistente.");
@@ -420,7 +521,7 @@ async function webhook(request: Request, runtimeEnv: unknown): Promise<Response>
 
   const { data: matriculaPendente, error: consultaMatriculaError } = await admin
     .from("matriculas")
-    .select("valor")
+    .select("valor,valor_pago,cupom_codigo")
     .eq("user_id", userId)
     .eq("curso_id", cursoId)
     .eq("status", "pendente")
@@ -433,13 +534,25 @@ async function webhook(request: Request, runtimeEnv: unknown): Promise<Response>
     return apiError("Não foi possível validar o valor do pagamento.", 502);
   }
   if (!matriculaPendente) return jsonResponse({ received: true });
+  const valorPendente =
+    numeroFinito(matriculaPendente.valor_pago) ?? numeroFinito(matriculaPendente.valor);
+  const codigoPendente =
+    typeof matriculaPendente.cupom_codigo === "string"
+      ? normalizarCodigoCupom(matriculaPendente.cupom_codigo)
+      : null;
   if (
-    typeof matriculaPendente.valor !== "number" ||
-    Math.round(amount * 100) !== Math.round(matriculaPendente.valor * 100)
+    valorPendente === null ||
+    Math.round(amount * 100) !== Math.round(valorPendente * 100) ||
+    (codigoPendente !== null && !codigoCupomValido(codigoPendente)) ||
+    (codigoPendente !== null &&
+      ((codigoReferencia !== null && codigoReferencia !== codigoPendente) ||
+        (codigoMetadata !== null && codigoMetadata !== codigoPendente))) ||
+    (codigoPendente === null && codigoReferencia !== null && codigoMetadata !== null)
   ) {
     console.error("Pagamento aprovado não corresponde ao valor registrado para a matrícula.");
     return jsonResponse({ received: true });
   }
+  const cupomAprovado = codigoPendente ?? codigoReferencia ?? codigoMetadata;
 
   const { data: matriculasAtualizadas, error: matriculaError } = await admin
     .from("matriculas")
@@ -447,13 +560,15 @@ async function webhook(request: Request, runtimeEnv: unknown): Promise<Response>
       status: "pago",
       mp_payment_id: String(payment["id"] ?? paymentId),
       valor: amount,
+      valor_pago: amount,
+      cupom_codigo: cupomAprovado,
       updated_at: new Date().toISOString(),
     })
     .eq("user_id", userId)
     .eq("curso_id", cursoId)
     .eq("status", "pendente")
     .select(
-      "id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at,nome_certificado",
+      "id,user_id,user_email,curso_id,status,valor,valor_pago,cupom_codigo,mp_payment_id,updated_at,nome_certificado",
     );
 
   if (matriculaError) {
@@ -475,6 +590,8 @@ async function webhook(request: Request, runtimeEnv: unknown): Promise<Response>
     typeof row["curso_id"] !== "string" ||
     typeof row["status"] !== "string" ||
     (typeof row["valor"] !== "number" && row["valor"] !== null) ||
+    (typeof row["valor_pago"] !== "number" && row["valor_pago"] !== null) ||
+    (typeof row["cupom_codigo"] !== "string" && row["cupom_codigo"] !== null) ||
     (typeof row["mp_payment_id"] !== "string" && row["mp_payment_id"] !== null) ||
     (typeof row["updated_at"] !== "string" && row["updated_at"] !== null)
   ) {
@@ -491,6 +608,8 @@ async function webhook(request: Request, runtimeEnv: unknown): Promise<Response>
         curso_id: row["curso_id"],
         status: row["status"],
         valor: row["valor"],
+        valor_pago: row["valor_pago"],
+        cupom_codigo: row["cupom_codigo"],
         mp_payment_id: row["mp_payment_id"],
         updated_at: row["updated_at"],
       },

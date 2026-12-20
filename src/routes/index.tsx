@@ -148,6 +148,7 @@ function Vitrine() {
     loginAberto,
     refrescarMatriculas,
     configuracaoPrecosErro,
+    validarCupom,
   } = usePortal();
   const busca = Route.useSearch();
   const navegarAqui = Route.useNavigate();
@@ -183,7 +184,7 @@ function Vitrine() {
     setCheckout(curso);
   }
 
-  async function iniciarCheckout(curso: Curso) {
+  async function iniciarCheckout(curso: Curso, cupomCodigo?: string) {
     const { data, error } = await getSupabaseClient().auth.getSession();
     if (error) throw error;
     if (!data.session) throw new Error("Sua sessão expirou. Confirme seu e-mail novamente.");
@@ -194,7 +195,7 @@ function Vitrine() {
         authorization: `Bearer ${data.session.access_token}`,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ cursoId: curso.id }),
+      body: JSON.stringify({ cursoId: curso.id, cupom_codigo: cupomCodigo }),
     });
 
     let payload: unknown;
@@ -351,6 +352,7 @@ function Vitrine() {
         curso={checkout}
         onFechar={() => setCheckout(null)}
         onConfirmar={iniciarCheckout}
+        validarCupom={validarCupom}
       />
     </>
   );
