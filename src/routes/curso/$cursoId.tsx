@@ -139,6 +139,11 @@ function SalaDeAula() {
                 event.currentTarget.style.display = "none";
               }}
             />
+            {(curso.apostilaDisponivel || curso.apostila) && (
+              <span className="absolute left-3 top-3 rounded-full bg-accent px-3 py-1 text-xs font-extrabold text-accent-foreground shadow">
+                Apostila em PDF
+              </span>
+            )}
           </div>
           <h1 className="mt-2 text-[clamp(1.6rem,4vw,2.4rem)]">{curso.titulo}</h1>
           <p className="mt-1 text-primary-foreground/90">

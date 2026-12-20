@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import { montarConteudoApostila } from "@/data/apostila";
+import { atualizarDados, VERSAO_DOS_DADOS } from "@/data/backup";
 import { catalogoInicial } from "@/data/catalogo";
+import { gerarApostilaPdf } from "@/data/gerarApostilaPdf";
 
 describe("Apostilas do catálogo", () => {
   it("monta capa, introdução, todas as aulas e revisão para todos os cursos", () => {
@@ -9,6 +11,7 @@ describe("Apostilas do catálogo", () => {
     expect(cursos).toHaveLength(22);
 
     for (const curso of cursos) {
+      expect(curso.apostilaDisponivel, curso.id).toBe(true);
       expect(
         {
           introducao: curso.grade.some(
@@ -53,5 +56,26 @@ describe("Apostilas do catálogo", () => {
 
     const marmita = cursos.find((curso) => curso.id === "marmita-fit");
     expect(marmita && montarConteudoApostila(marmita)?.aulas.length).toBeGreaterThanOrEqual(14);
+  });
+
+  it("gera um PDF vetorial completo com tamanho superior a 1 KB", () => {
+    const curso = catalogoInicial().find((item) => item.id === "excel-do-zero");
+    if (!curso) throw new Error("Curso de teste ausente do catálogo.");
+
+    const documento = gerarApostilaPdf(curso);
+    const buffer = documento.output("arraybuffer");
+
+    expect(buffer.byteLength).toBeGreaterThan(1024);
+    expect(documento.getNumberOfPages()).toBeGreaterThanOrEqual(curso.grade.length + 1);
+  });
+
+  it("migra a flag de apostila para cursos já salvos no navegador", () => {
+    const catalogo = catalogoInicial();
+    const cursosAntigos = catalogo.map(({ apostilaDisponivel: _flag, ...curso }) => curso);
+    const dados = { cursos: cursosAntigos, matriculas: {}, aluno: null };
+
+    const migrados = atualizarDados(dados, VERSAO_DOS_DADOS - 1, catalogo);
+
+    expect(migrados.cursos.every((curso) => curso.apostilaDisponivel === true)).toBe(true);
   });
 });

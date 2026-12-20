@@ -42,6 +42,8 @@ export interface Curso {
   cor?: string;
   /** Endereço do PDF com a apostila do curso, quando houver. */
   apostila?: string;
+  /** Indica que o catálogo pode gerar uma apostila em PDF para o curso. */
+  apostilaDisponivel?: boolean;
   grade: Etapa[];
 }
 

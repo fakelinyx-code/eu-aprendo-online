@@ -9,7 +9,7 @@ export function BotaoApostila({ cursoId, className }: Props) {
   return (
     <Button asChild variant="outline" className={className}>
       <a
-        href={`/apostila/${encodeURIComponent(cursoId)}?imprimir=1`}
+        href={`/apostila/${encodeURIComponent(cursoId)}`}
         target="_blank"
         rel="noopener noreferrer"
       >

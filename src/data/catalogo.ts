@@ -84,6 +84,7 @@ function curso(
     preco,
     descricao,
     imagem: `/capas/${CAPAS[id]}`,
+    apostilaDisponivel: true,
     grade,
   };
 }

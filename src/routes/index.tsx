@@ -93,9 +93,14 @@ function Cartao({ curso, matriculado, premium, onComprar }: CartaoProps) {
             event.currentTarget.style.display = "none";
           }}
         />
-        {(matriculado || curso.apostila) && (
+        {(curso.apostilaDisponivel || curso.apostila) && (
           <span className="absolute left-2.5 top-2.5 rounded-full bg-accent px-2.5 py-0.5 text-xs font-extrabold text-accent-foreground">
-            {matriculado ? "Matriculado" : "Apostila em PDF"}
+            Apostila em PDF
+          </span>
+        )}
+        {matriculado && (
+          <span className="absolute right-2.5 top-2.5 rounded-full bg-primary px-2.5 py-0.5 text-xs font-extrabold text-primary-foreground">
+            Matriculado
           </span>
         )}
       </div>

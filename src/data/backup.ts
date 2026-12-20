@@ -9,6 +9,10 @@ function textoOpcional(valor: unknown): boolean {
   return valor === undefined || typeof valor === "string";
 }
 
+function booleanoOpcional(valor: unknown): boolean {
+  return valor === undefined || typeof valor === "boolean";
+}
+
 function ehQuestao(valor: unknown): valor is Questao {
   if (!ehObjeto(valor)) return false;
   const opcoes = valor["opcoes"];
@@ -55,6 +59,7 @@ function ehCurso(valor: unknown): valor is Curso {
     typeof valor["descricao"] === "string" &&
     typeof valor["imagem"] === "string" &&
     textoOpcional(valor["apostila"]) &&
+    booleanoOpcional(valor["apostilaDisponivel"]) &&
     textoOpcional(valor["icone"]) &&
     textoOpcional(valor["cor"]) &&
     Array.isArray(grade) &&
@@ -137,7 +142,7 @@ export function validarCurso(curso: Curso): string | null {
   return null;
 }
 
-export const VERSAO_DOS_DADOS = 7;
+export const VERSAO_DOS_DADOS = 8;
 
 /** Cursos do catálogo inicial cujo conteúdo foi atualizado em cada versão dos dados. */
 const CURSOS_REESCRITOS_NA_V3 = ["excel-do-zero"];
@@ -175,6 +180,7 @@ function semEtapasAntigas(matricula: Matricula, curso: Curso): Matricula {
  * - antes da versão 3: recebem o ícone e a cor da miniatura, e o curso de Excel recebe as aulas da apostila;
  * - antes da versão 7: os 14 cursos passam a ter introdução sem exercício,
  *   14 aulas, prova de revisão no meio do curso e prova final.
+ * - antes da versão 8: o catálogo marca todos os cursos com apostila gerada em PDF.
  */
 export function atualizarDados(dados: DadosPortal, versao: unknown, catalogo: Curso[]): DadosPortal {
   const atual = typeof versao === "number" ? versao : 1;
@@ -182,13 +188,22 @@ export function atualizarDados(dados: DadosPortal, versao: unknown, catalogo: Cu
     const inicial = catalogo.find((curso) => curso.id === salvo.id);
     return inicial !== undefined && salvo.imagem !== inicial.imagem;
   });
-  if (atual >= VERSAO_DOS_DADOS && !capasDesatualizadas) return dados;
+  const apostilasDesatualizadas = dados.cursos.some((salvo) => {
+    const inicial = catalogo.find((curso) => curso.id === salvo.id);
+    return inicial !== undefined && salvo.apostilaDisponivel !== inicial.apostilaDisponivel;
+  });
+  if (atual >= VERSAO_DOS_DADOS && !capasDesatualizadas && !apostilasDesatualizadas) return dados;
 
   const matriculas = { ...dados.matriculas };
   const cursos = dados.cursos.map((salvo) => {
     const inicial = catalogo.find((c) => c.id === salvo.id);
     if (!inicial) return salvo;
     const curso: Curso = { ...salvo, imagem: inicial.imagem };
+    if (inicial.apostilaDisponivel === undefined) {
+      delete curso.apostilaDisponivel;
+    } else {
+      curso.apostilaDisponivel = inicial.apostilaDisponivel;
+    }
     const reescrito =
       (atual < 3 && CURSOS_REESCRITOS_NA_V3.includes(curso.id)) ||
       (atual < 7 && CURSOS_REESCRITOS_NA_V7.includes(curso.id));

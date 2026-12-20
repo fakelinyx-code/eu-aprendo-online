@@ -1,15 +1,13 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 
 import { montarConteudoApostila } from "@/data/apostila";
 import apostilaCss from "@/styles/apostila.css?url";
+import { emailEhAdmin } from "@/data/adminAuth";
 import type { Curso, Questao } from "@/data/types";
 import { usePortal } from "@/store/portal";
 
 export const Route = createFileRoute("/apostila/$cursoId")({
-  validateSearch: (search: Record<string, unknown>): { imprimir: boolean } => ({
-    imprimir: search["imprimir"] === "1",
-  }),
   head: () => ({
     meta: [
       { title: "Apostila do curso — EuAprendoOnline" },
@@ -202,30 +200,33 @@ function Documento({ curso }: { curso: Curso }) {
 
 function ApostilaDoCurso() {
   const { cursoId } = Route.useParams();
-  const { imprimir } = Route.useSearch();
-  const { cursos, matriculas, pronto, authErro, abrirLogin } = usePortal();
-  const disparouImpressao = useRef(false);
+  const { cursos, matriculas, authUserId, authEmail, pronto, authErro, abrirLogin } = usePortal();
+  const [baixando, setBaixando] = useState(false);
+  const [erroPdf, setErroPdf] = useState("");
   const curso = cursos.find((item) => item.id === cursoId);
-  const matriculado = Boolean(matriculas[cursoId]);
+  const administrador = Boolean(authUserId && emailEhAdmin(authEmail));
+  const temAcesso = Boolean(authUserId && (matriculas[cursoId] || administrador));
   const conteudo = useMemo(() => (curso ? montarConteudoApostila(curso) : null), [curso]);
 
-  useEffect(() => {
-    if (!imprimir || !pronto || !matriculado || !curso || !conteudo || disparouImpressao.current)
-      return;
-    disparouImpressao.current = true;
-    let ativo = true;
-    const imagens = Array.from(
-      document.querySelectorAll<HTMLImageElement>(".apostila-documento img"),
-    ).map((imagem) => imagem.decode().catch(() => undefined));
-
-    void Promise.all([document.fonts.ready, ...imagens]).then(() => {
-      if (ativo) window.print();
-    });
-
-    return () => {
-      ativo = false;
-    };
-  }, [imprimir, pronto, matriculado, curso, conteudo]);
+  async function baixarApostila() {
+    if (!curso) return;
+    setBaixando(true);
+    setErroPdf("");
+    try {
+      const { gerarApostilaPdf } = await import("@/data/gerarApostilaPdf");
+      const documento = gerarApostilaPdf(curso);
+      const buffer = documento.output("arraybuffer");
+      if (buffer.byteLength <= 1024) {
+        throw new Error("O PDF gerado está incompleto. Tente novamente.");
+      }
+      documento.save(`${curso.id}-apostila.pdf`);
+    } catch (error) {
+      console.error("Não foi possível gerar a apostila em PDF.", error);
+      setErroPdf(error instanceof Error ? error.message : "Não foi possível gerar o PDF.");
+    } finally {
+      setBaixando(false);
+    }
+  }
 
   if (!pronto) {
     return <p className="apostila-estado">Preparando a apostila…</p>;
@@ -238,7 +239,7 @@ function ApostilaDoCurso() {
       </div>
     );
   }
-  if (!matriculado) {
+  if (!temAcesso) {
     return (
       <div className="apostila-estado">
         <h1>Apostila disponível para alunos matriculados</h1>
@@ -269,11 +270,20 @@ function ApostilaDoCurso() {
   return (
     <div className="apostila-pagina">
       <div className="apostila-toolbar">
-        <p>Na janela de impressão, escolha “Salvar como PDF” como destino.</p>
-        <button type="button" onClick={() => window.print()}>
-          <i className="fa-solid fa-file-pdf" aria-hidden="true" /> Imprimir / Salvar em PDF
+        <p>Gere a apostila completa com as aulas e exercícios deste curso.</p>
+        <button type="button" onClick={() => void baixarApostila()} disabled={baixando}>
+          <i className="fa-solid fa-file-pdf" aria-hidden="true" />
+          {baixando ? "Gerando PDF…" : "Baixar Apostila em PDF"}
         </button>
       </div>
+      {erroPdf && (
+        <p
+          role="alert"
+          className="mx-auto mb-4 max-w-5xl rounded-lg bg-destructive/10 p-3 text-sm text-destructive"
+        >
+          {erroPdf}
+        </p>
+      )}
       <Documento curso={curso} />
     </div>
   );
