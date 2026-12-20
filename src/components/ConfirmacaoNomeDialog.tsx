@@ -15,11 +15,18 @@ import { Label } from "@/components/ui/label";
 import { usePortal } from "@/store/portal";
 
 export function ConfirmacaoNomeDialog() {
-  const { authUserId, nomeCertificado, nomeConfirmado, confirmarNomeCertificado } = usePortal();
+  const {
+    authUserId,
+    authPronto,
+    authErro,
+    nomeCertificado,
+    nomeConfirmado,
+    confirmarNomeCertificado,
+  } = usePortal();
   const [nome, setNome] = useState(nomeCertificado);
   const [erro, setErro] = useState("");
   const [salvando, setSalvando] = useState(false);
-  const aberta = Boolean(authUserId && !nomeConfirmado);
+  const aberta = Boolean(authPronto && authUserId && !nomeConfirmado);
 
   useEffect(() => {
     if (aberta) {
@@ -94,6 +101,11 @@ export function ConfirmacaoNomeDialog() {
             </p>
           </div>
 
+          {authErro && (
+            <p role="alert" className="text-sm font-medium text-destructive">
+              Não foi possível validar suas matrículas: {authErro}
+            </p>
+          )}
           {erro && (
             <p role="alert" className="text-sm font-medium text-destructive">
               {erro}
@@ -101,7 +113,7 @@ export function ConfirmacaoNomeDialog() {
           )}
 
           <DialogFooter className="gap-2">
-            <Button type="submit" disabled={salvando}>
+            <Button type="submit" disabled={salvando || Boolean(authErro)}>
               <i className="fa-solid fa-check" aria-hidden="true" />
               {salvando ? "Salvando…" : "Confirmar Nome e Continuar"}
             </Button>

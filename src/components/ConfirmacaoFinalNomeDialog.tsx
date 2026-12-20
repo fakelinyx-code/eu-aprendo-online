@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { usePortal } from "@/store/portal";
 
-export function ConfirmacaoFinalNomeDialog() {
+export function ConfirmacaoFinalNomeDialog({ cursoId }: { cursoId: string }) {
   const { authUserId, nomeCertificado, nomeConfirmado, nomeTravado, travarNomeCertificado } =
     usePortal();
   const [nome, setNome] = useState(nomeCertificado);
@@ -40,7 +40,7 @@ export function ConfirmacaoFinalNomeDialog() {
     setSalvando(true);
     setErro("");
     try {
-      await travarNomeCertificado(nomeLimpo);
+      await travarNomeCertificado(cursoId, nomeLimpo);
       toast.success("Nome confirmado e travado para seus certificados.");
     } catch (error) {
       setErro(error instanceof Error ? error.message : "Não foi possível travar seu nome.");

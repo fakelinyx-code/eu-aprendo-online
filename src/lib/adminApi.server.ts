@@ -34,16 +34,24 @@ function isMatriculaPagamento(value: unknown): value is MatriculaPagamento {
     typeof value["status"] === "string" &&
     (typeof value["valor"] === "number" || value["valor"] === null) &&
     (typeof value["mp_payment_id"] === "string" || value["mp_payment_id"] === null) &&
-    (typeof value["updated_at"] === "string" || value["updated_at"] === null)
+    (typeof value["updated_at"] === "string" || value["updated_at"] === null) &&
+    (value["nome_certificado"] === undefined ||
+      typeof value["nome_certificado"] === "string" ||
+      value["nome_certificado"] === null)
   );
 }
 
 type AdminClient = Awaited<ReturnType<typeof createSupabaseAdmin>>;
+type AuthenticatedUser = {
+  id: string;
+  email?: string;
+  user_metadata?: Record<string, unknown>;
+};
 
-async function verificarAdministrador(
+async function verificarSessao(
   request: Request,
   runtimeEnv: unknown,
-): Promise<{ admin: AdminClient } | { response: Response }> {
+): Promise<{ admin: AdminClient; user: AuthenticatedUser } | { response: Response }> {
   const authorization = request.headers.get("authorization") ?? "";
   const accessToken = /^Bearer\s+(.+)$/i.exec(authorization)?.[1];
   if (!accessToken) {
@@ -65,17 +73,243 @@ async function verificarAdministrador(
     return { response: jsonResponse({ error: "Sessão inválida ou expirada." }, 401) };
   }
 
+  return { admin: supabaseAdmin, user: authData.user };
+}
+
+async function verificarAdministrador(
+  request: Request,
+  runtimeEnv: unknown,
+): Promise<{ admin: AdminClient } | { response: Response }> {
+  const sessao = await verificarSessao(request, runtimeEnv);
+  if ("response" in sessao) return sessao;
+
   const emailAdmin = (await getServerEnv("ADMIN_EMAIL", runtimeEnv)) || EMAIL_ADMIN_PADRAO;
-  if (!emailEhAdmin(authData.user.email, emailAdmin)) {
+  if (!emailEhAdmin(sessao.user.email, emailAdmin)) {
     return { response: jsonResponse({ error: "Acesso restrito ao administrador." }, 403) };
   }
 
-  return { admin: supabaseAdmin };
+  return { admin: sessao.admin };
+}
+
+const SELECAO_MATRICULA_ALUNO =
+  "id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at,nome_certificado";
+
+async function carregarMatriculasDoAluno(
+  admin: AdminClient,
+  userId: string,
+): Promise<{ matriculas: MatriculaPagamento[] } | { response: Response }> {
+  const { data, error } = await admin
+    .from("matriculas")
+    .select(SELECAO_MATRICULA_ALUNO)
+    .eq("user_id", userId)
+    .eq("status", "pago")
+    .order("updated_at", { ascending: false })
+    .limit(500);
+  if (error) {
+    console.error("Não foi possível carregar as matrículas do aluno autenticado.", error);
+    return { response: jsonResponse({ error: "Não foi possível carregar suas matrículas." }, 502) };
+  }
+
+  const matriculas = (data ?? []).filter(isMatriculaPagamento);
+  if (matriculas.length !== (data ?? []).length) {
+    console.error("Supabase retornou dados inválidos nas matrículas do aluno.");
+    return {
+      response: jsonResponse({ error: "Resposta inválida ao carregar suas matrículas." }, 502),
+    };
+  }
+
+  let nomeCanonico = matriculas
+    .find((row) => row.nome_certificado?.trim())
+    ?.nome_certificado?.trim();
+  if (!nomeCanonico && matriculas.some((row) => !row.nome_certificado?.trim())) {
+    const { data: authData, error: authError } = await admin.auth.admin.getUserById(userId);
+    if (authError || !authData.user) {
+      console.error("Não foi possível carregar os metadados atuais do aluno.", authError);
+      return {
+        response: jsonResponse({ error: "Não foi possível validar o nome do certificado." }, 502),
+      };
+    }
+
+    const metadata = authData.user.user_metadata;
+    if (metadata["nome_travado"] === true) {
+      const nomeMetadata =
+        typeof metadata["nome_certificado"] === "string"
+          ? metadata["nome_certificado"].trim()
+          : typeof metadata["full_name"] === "string"
+            ? metadata["full_name"].trim()
+            : "";
+      if (nomeMetadata) nomeCanonico = nomeMetadata;
+    }
+  }
+
+  if (nomeCanonico) {
+    const matriculasSemNome = matriculas.filter((row) => !row.nome_certificado?.trim());
+    if (matriculasSemNome.length > 0) {
+      const { error: atualizacaoError } = await admin
+        .from("matriculas")
+        .update({ nome_certificado: nomeCanonico })
+        .eq("user_id", userId)
+        .eq("status", "pago")
+        .is("nome_certificado", null);
+      if (atualizacaoError) {
+        console.error(
+          "Não foi possível sincronizar o nome travado nas matrículas.",
+          atualizacaoError,
+        );
+        return {
+          response: jsonResponse(
+            { error: "Não foi possível sincronizar o nome do certificado." },
+            502,
+          ),
+        };
+      }
+    }
+
+    return {
+      matriculas: matriculas.map((row) =>
+        row.nome_certificado?.trim() ? row : { ...row, nome_certificado: nomeCanonico },
+      ),
+    };
+  }
+
+  return { matriculas };
+}
+
+async function consultarMatriculasDoAluno(admin: AdminClient, userId: string): Promise<Response> {
+  const resultado = await carregarMatriculasDoAluno(admin, userId);
+  if ("response" in resultado) return resultado.response;
+  return jsonResponse({ matriculas: resultado.matriculas });
+}
+
+async function travarNomeNaMatricula(
+  request: Request,
+  admin: AdminClient,
+  user: AuthenticatedUser,
+): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: "Corpo JSON inválido." }, 400);
+  }
+
+  if (!isRecord(body) || typeof body["curso_id"] !== "string" || typeof body["nome"] !== "string") {
+    return jsonResponse({ error: "Informe o curso e o nome completo." }, 400);
+  }
+  const cursoId = body["curso_id"].trim();
+  const nomeInformado = body["nome"].trim().replace(/\s+/g, " ");
+  if (!cursoId || cursoId.length > 200) {
+    return jsonResponse({ error: "Informe um curso válido." }, 400);
+  }
+  if (nomeInformado.length < 3 || nomeInformado.length > 120) {
+    return jsonResponse({ error: "O nome deve ter entre 3 e 120 caracteres." }, 400);
+  }
+
+  const resultado = await carregarMatriculasDoAluno(admin, user.id);
+  if ("response" in resultado) return resultado.response;
+  const matricula = resultado.matriculas.find((row) => row.curso_id === cursoId);
+  if (!matricula) {
+    return jsonResponse(
+      { error: "Não foi encontrada uma matrícula aprovada para este curso." },
+      404,
+    );
+  }
+
+  const { data: authData, error: authError } = await admin.auth.admin.getUserById(user.id);
+  if (authError || !authData.user) {
+    console.error("Não foi possível carregar os metadados do aluno para travar o nome.", authError);
+    return jsonResponse({ error: "Não foi possível validar sua conta." }, 502);
+  }
+  const metadata = authData.user.user_metadata;
+  const nomeExistente =
+    matricula.nome_certificado?.trim() ||
+    resultado.matriculas.find((row) => row.nome_certificado?.trim())?.nome_certificado?.trim() ||
+    (metadata["nome_travado"] === true
+      ? typeof metadata["nome_certificado"] === "string"
+        ? metadata["nome_certificado"].trim()
+        : typeof metadata["full_name"] === "string"
+          ? metadata["full_name"].trim()
+          : ""
+      : "");
+  const nomeCanonico = nomeExistente || nomeInformado;
+
+  if (!nomeExistente && metadata["nome_confirmado"] !== true) {
+    return jsonResponse({ error: "Confirme primeiro seu nome para o certificado." }, 403);
+  }
+
+  if (!matricula.nome_certificado?.trim()) {
+    const { data: atualizadas, error: atualizacaoError } = await admin
+      .from("matriculas")
+      .update({ nome_certificado: nomeCanonico })
+      .eq("user_id", user.id)
+      .eq("curso_id", cursoId)
+      .eq("status", "pago")
+      .is("nome_certificado", null)
+      .select("id,nome_certificado");
+    if (atualizacaoError) {
+      console.error("Não foi possível gravar o nome travado na matrícula.", atualizacaoError);
+      return jsonResponse({ error: "Não foi possível gravar o nome na matrícula." }, 502);
+    }
+    if (!atualizadas?.length) {
+      const { data: atual, error: consultaError } = await admin
+        .from("matriculas")
+        .select("id,nome_certificado")
+        .eq("user_id", user.id)
+        .eq("curso_id", cursoId)
+        .eq("status", "pago")
+        .limit(1);
+      if (consultaError || !atual?.length || !isRecord(atual[0])) {
+        console.error("Não foi possível confirmar o nome salvo na matrícula.", consultaError);
+        return jsonResponse({ error: "Não foi possível confirmar a matrícula atualizada." }, 502);
+      }
+      const nomeConcorrente = atual[0]["nome_certificado"];
+      if (typeof nomeConcorrente === "string" && nomeConcorrente.trim()) {
+        return await salvarNomeAutenticado(
+          admin,
+          user.id,
+          authData.user.user_metadata,
+          nomeConcorrente.trim(),
+        );
+      }
+      return jsonResponse(
+        { error: "A matrícula mudou durante a confirmação; tente novamente." },
+        409,
+      );
+    }
+  }
+
+  return await salvarNomeAutenticado(admin, user.id, metadata, nomeCanonico);
+}
+
+async function salvarNomeAutenticado(
+  admin: AdminClient,
+  userId: string,
+  metadadosAtuais: Record<string, unknown>,
+  nome: string,
+): Promise<Response> {
+  const { error } = await admin.auth.admin.updateUserById(userId, {
+    user_metadata: {
+      ...metadadosAtuais,
+      full_name: nome,
+      nome_certificado: nome,
+      nome_confirmado: true,
+      nome_travado: true,
+    },
+  });
+  if (error) {
+    console.error("Não foi possível sincronizar o nome travado nos metadados do aluno.", error);
+    return jsonResponse(
+      { error: "O nome foi gravado na matrícula, mas não foi possível sincronizar sua conta." },
+      502,
+    );
+  }
+  return jsonResponse({ travado: true, nome_certificado: nome });
 }
 
 async function consultarMatriculas(request: Request, admin: AdminClient): Promise<Response> {
   const busca = new URL(request.url).searchParams.get("busca")?.trim() ?? "";
-  const selecionar = "id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at";
+  const selecionar =
+    "id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at,nome_certificado";
   if (!busca) {
     const { data, error } = await admin
       .from("matriculas")
@@ -195,7 +429,7 @@ async function liberarAcesso(request: Request, admin: AdminClient): Promise<Resp
   const agora = new Date().toISOString();
   const { data: atuais, error: consultaError } = await admin
     .from("matriculas")
-    .select("curso_id,status,valor,mp_payment_id")
+    .select("curso_id,status,valor,mp_payment_id,nome_certificado")
     .eq("user_id", usuario.id)
     .in(
       "curso_id",
@@ -216,7 +450,10 @@ async function liberarAcesso(request: Request, admin: AdminClient): Promise<Resp
         typeof row["curso_id"] === "string" &&
         typeof row["status"] === "string" &&
         (typeof row["valor"] === "number" || row["valor"] === null) &&
-        (typeof row["mp_payment_id"] === "string" || row["mp_payment_id"] === null),
+        (typeof row["mp_payment_id"] === "string" || row["mp_payment_id"] === null) &&
+        (row["nome_certificado"] === undefined ||
+          typeof row["nome_certificado"] === "string" ||
+          row["nome_certificado"] === null),
     )
   ) {
     console.error("Supabase retornou dados inválidos antes da liberação manual.");
@@ -230,6 +467,7 @@ async function liberarAcesso(request: Request, admin: AdminClient): Promise<Resp
     status: "pago",
     valor: matriculasAtuais.get(curso.id)?.valor ?? 0,
     mp_payment_id: matriculasAtuais.get(curso.id)?.mp_payment_id ?? null,
+    nome_certificado: matriculasAtuais.get(curso.id)?.nome_certificado ?? null,
     updated_at: agora,
   }));
   const { error } = await admin.from("matriculas").upsert(matriculas, {
@@ -327,7 +565,11 @@ async function salvarConfiguracaoAdmin(request: Request, admin: AdminClient): Pr
   return jsonResponse({ configuracao });
 }
 
-async function corrigirNomeCertificado(request: Request, runtimeEnv: unknown): Promise<Response> {
+async function corrigirNomeCertificado(
+  request: Request,
+  runtimeEnv: unknown,
+  admin: AdminClient,
+): Promise<Response> {
   let body: unknown;
   try {
     body = await request.json();
@@ -422,6 +664,21 @@ async function corrigirNomeCertificado(request: Request, runtimeEnv: unknown): P
       });
       return jsonResponse({ error: "O Supabase não conseguiu atualizar o nome do aluno." }, 502);
     }
+
+    const { error: matriculasError } = await admin
+      .from("matriculas")
+      .update({ nome_certificado: nome })
+      .eq("user_id", usuario["id"]);
+    if (matriculasError) {
+      console.error(
+        "O Auth foi atualizado, mas não foi possível sincronizar as matrículas.",
+        matriculasError,
+      );
+      return jsonResponse(
+        { error: "O nome da conta foi atualizado, mas as matrículas não foram sincronizadas." },
+        502,
+      );
+    }
   } catch (error) {
     console.error("Falha ao corrigir o nome do certificado no Supabase.", error);
     return jsonResponse({ error: "Não foi possível concluir a correção do nome." }, 502);
@@ -454,9 +711,20 @@ export async function handleAdminApi(
   const isMatriculasPath = url.pathname === "/api/admin/matriculas";
   const isCursosConfigPath = url.pathname === "/api/admin/cursos-config";
   const isCorrecaoNomePath = url.pathname === "/api/admin/aluno-nome";
-  if (!isMatriculasPath && !isCursosConfigPath && !isCorrecaoNomePath) return null;
+  const isAlunoMatriculasPath = url.pathname === "/api/aluno/matriculas";
+  const isAlunoNomeCertificadoPath = url.pathname === "/api/aluno/certificado/nome";
+  if (
+    !isMatriculasPath &&
+    !isCursosConfigPath &&
+    !isCorrecaoNomePath &&
+    !isAlunoMatriculasPath &&
+    !isAlunoNomeCertificadoPath
+  )
+    return null;
 
   if (
+    (isAlunoMatriculasPath && request.method !== "GET") ||
+    (isAlunoNomeCertificadoPath && request.method !== "POST") ||
     (isMatriculasPath &&
       request.method !== "GET" &&
       request.method !== "POST" &&
@@ -467,13 +735,30 @@ export async function handleAdminApi(
     return new Response(null, {
       status: 405,
       headers: {
-        allow: isMatriculasPath ? "GET, POST, DELETE" : isCursosConfigPath ? "GET, PUT" : "POST",
+        allow: isAlunoMatriculasPath
+          ? "GET"
+          : isAlunoNomeCertificadoPath
+            ? "POST"
+            : isMatriculasPath
+              ? "GET, POST, DELETE"
+              : isCursosConfigPath
+                ? "GET, PUT"
+                : "POST",
         "cache-control": "no-store",
       },
     });
   }
 
   try {
+    if (isAlunoMatriculasPath || isAlunoNomeCertificadoPath) {
+      const sessao = await verificarSessao(request, runtimeEnv);
+      if ("response" in sessao) return sessao.response;
+      if (isAlunoMatriculasPath) {
+        return await consultarMatriculasDoAluno(sessao.admin, sessao.user.id);
+      }
+      return await travarNomeNaMatricula(request, sessao.admin, sessao.user);
+    }
+
     const auth = await verificarAdministrador(request, runtimeEnv);
     if ("response" in auth) return auth.response;
 
@@ -482,7 +767,9 @@ export async function handleAdminApi(
       if (request.method === "POST") return await liberarAcesso(request, auth.admin);
       return await revogarAcesso(request, auth.admin);
     }
-    if (isCorrecaoNomePath) return await corrigirNomeCertificado(request, runtimeEnv);
+    if (isCorrecaoNomePath) {
+      return await corrigirNomeCertificado(request, runtimeEnv, auth.admin);
+    }
     if (request.method === "GET") return await listarConfiguracoesAdmin(auth.admin);
     return await salvarConfiguracaoAdmin(request, auth.admin);
   } catch (error) {

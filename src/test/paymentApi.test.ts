@@ -13,7 +13,10 @@ import { catalogoInicial } from "@/data/catalogo";
 import { createSupabaseAdmin } from "@/lib/supabaseAdmin";
 import { handlePaymentApi } from "@/lib/paymentApi.server";
 
-function criarAdminFake(configCurso: { preco: number; gratuito: boolean } | null = null) {
+function criarAdminFake(
+  configCurso: { preco: number; gratuito: boolean } | null = null,
+  matriculaExistente: { status: string; nome_certificado: string } | null = null,
+) {
   let updateStarted = false;
   let updateReturned = false;
   let updateValues: Record<string, unknown> = {};
@@ -65,6 +68,9 @@ function criarAdminFake(configCurso: { preco: number; gratuito: boolean } | null
   query.maybeSingle.mockImplementation(async () => {
     if (colunasConsultadas === "preco,gratuito") {
       return { data: configCurso, error: null };
+    }
+    if (colunasConsultadas === "status,nome_certificado") {
+      return { data: matriculaExistente, error: null };
     }
     if (colunasConsultadas === "valor") {
       return { data: { valor: cursoPadrao?.preco }, error: null };
@@ -167,6 +173,7 @@ describe("API de pagamento", () => {
       authorization: "Bearer server-token",
       "content-type": "application/json",
     });
+
     expect(preference.payer.email).toBe("verified@example.com");
     expect(preference.back_urls).toEqual({
       success: `https://cursos.example/?pagamento=sucesso&curso=${curso.id}`,
@@ -177,6 +184,32 @@ describe("API de pagamento", () => {
     expect(preference.external_reference).toBe(`verified-user:${curso.id}`);
     expect(preference.metadata).toEqual({ curso_id: curso.id, email: "verified@example.com" });
     expect(preference.auto_return).toBe("approved");
+  });
+
+  it("preserva o nome certificado ao recriar um checkout de matrícula revogada", async () => {
+    const nomeCertificado = "Maria da Silva Santos";
+    const { query } = criarAdminFake(null, {
+      status: "revogado",
+      nome_certificado: nomeCertificado,
+    });
+    fetchMock.mockResolvedValue(
+      response({ init_point: "https://www.mercadopago.com.br/checkout/123" }),
+    );
+
+    const result = await handlePaymentApi(
+      new Request("https://cursos.example/api/checkout/mercadopago", {
+        method: "POST",
+        headers: { authorization: "Bearer user-access-token", "content-type": "application/json" },
+        body: JSON.stringify({ cursoId: "excel-do-zero" }),
+      }),
+      runtimeEnv,
+    );
+
+    expect(result?.status).toBe(200);
+    expect(query.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ nome_certificado: nomeCertificado, status: "pendente" }),
+      { onConflict: "user_id,curso_id" },
+    );
   });
 
   it("não altera a matrícula quando a notificação não representa pagamento aprovado", async () => {

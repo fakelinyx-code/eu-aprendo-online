@@ -168,7 +168,7 @@ async function checkout(request: Request, runtimeEnv: unknown): Promise<Response
 
   const { data: matriculaExistente, error: consultaError } = await admin
     .from("matriculas")
-    .select("status")
+    .select("status,nome_certificado")
     .eq("user_id", user.id)
     .eq("curso_id", curso.id)
     .maybeSingle();
@@ -215,6 +215,7 @@ async function checkout(request: Request, runtimeEnv: unknown): Promise<Response
         status: "pago",
         valor: 0,
         mp_payment_id: null,
+        nome_certificado: matriculaExistente?.nome_certificado ?? null,
         updated_at: new Date().toISOString(),
       },
       { onConflict: "user_id,curso_id" },
@@ -239,6 +240,7 @@ async function checkout(request: Request, runtimeEnv: unknown): Promise<Response
       status: "pendente",
       valor: preco,
       mp_payment_id: null,
+      nome_certificado: matriculaExistente?.nome_certificado ?? null,
       updated_at: new Date().toISOString(),
     },
     { onConflict: "user_id,curso_id" },
@@ -450,7 +452,9 @@ async function webhook(request: Request, runtimeEnv: unknown): Promise<Response>
     .eq("user_id", userId)
     .eq("curso_id", cursoId)
     .eq("status", "pendente")
-    .select("id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at");
+    .select(
+      "id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at,nome_certificado",
+    );
 
   if (matriculaError) {
     console.error("Não foi possível confirmar a matrícula no Supabase.", matriculaError);

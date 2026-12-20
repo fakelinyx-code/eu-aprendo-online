@@ -7,6 +7,7 @@ export interface MatriculaPagamento {
   valor: number | null;
   mp_payment_id: string | null;
   updated_at: string | null;
+  nome_certificado?: string | null;
 }
 
 export function gerarCodigoRecibo(

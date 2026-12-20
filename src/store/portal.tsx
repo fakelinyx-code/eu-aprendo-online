@@ -29,6 +29,7 @@ const CHAVE = "euaprendoonline:dados:v1";
 interface Portal extends DadosPortal {
   /** Fica true depois que os dados locais e a autorização remota foram carregados. */
   pronto: boolean;
+  authPronto: boolean;
   loginAberto: boolean;
   authUserId: string | null;
   authEmail: string | null;
@@ -42,7 +43,7 @@ interface Portal extends DadosPortal {
   fecharLogin: () => void;
   salvarAluno: (aluno: Aluno, userId: string, confirmado?: boolean, travado?: boolean) => void;
   confirmarNomeCertificado: (nome: string) => Promise<void>;
-  travarNomeCertificado: (nome: string) => Promise<void>;
+  travarNomeCertificado: (cursoId: string, nome: string) => Promise<void>;
   corrigirNomeCertificadoAluno: (email: string, nome: string) => Promise<void>;
   sairDoAluno: () => Promise<void>;
   refrescarMatriculas: () => Promise<void>;
@@ -121,7 +122,10 @@ function isMatriculaPagamento(value: unknown): value is MatriculaPagamento {
     typeof row["status"] === "string" &&
     (typeof row["valor"] === "number" || row["valor"] === null) &&
     (typeof row["mp_payment_id"] === "string" || row["mp_payment_id"] === null) &&
-    (typeof row["updated_at"] === "string" || row["updated_at"] === null)
+    (typeof row["updated_at"] === "string" || row["updated_at"] === null) &&
+    (row["nome_certificado"] === undefined ||
+      typeof row["nome_certificado"] === "string" ||
+      row["nome_certificado"] === null)
   );
 }
 
@@ -162,7 +166,7 @@ async function obterAccessToken(): Promise<string> {
   return accessToken;
 }
 
-async function requisicaoAdmin(path: string, init: RequestInit = {}): Promise<unknown> {
+async function requisicaoAutenticada(path: string, init: RequestInit = {}): Promise<unknown> {
   const headers = new Headers(init.headers);
   headers.set("authorization", `Bearer ${await obterAccessToken()}`);
   return lerRespostaApi(await fetch(path, { ...init, headers }));
@@ -259,17 +263,23 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     setAuthErro(null);
 
     try {
-      const { data, error } = await getSupabaseClient()
-        .from("matriculas")
-        .select("id,user_id,user_email,curso_id,status,valor,mp_payment_id,updated_at")
-        .eq("user_id", userId);
-      if (error) throw error;
-
-      const pagas = validarMatriculas(data).filter((matricula) => matricula.status === "pago");
+      const body = await requisicaoAutenticada("/api/aluno/matriculas");
+      const pagas = validarMatriculas(ehObjeto(body) ? body["matriculas"] : undefined);
       if (sequencia !== sequenciaConsulta.current) return;
       setMatriculasPagas(
         Object.fromEntries(pagas.map((matricula) => [matricula.curso_id, matricula])),
       );
+      const matriculaNomeTravado = pagas.find((matricula) => matricula.nome_certificado?.trim());
+      const nomePersistido = matriculaNomeTravado?.nome_certificado?.trim();
+      if (nomePersistido) {
+        setNomeCertificado(nomePersistido);
+        setNomeConfirmado(true);
+        setNomeTravado(true);
+        setDados((atual) => {
+          if (atual.aluno) return { ...atual, aluno: { ...atual.aluno, nome: nomePersistido } };
+          return email ? { ...atual, aluno: { nome: nomePersistido, email } } : atual;
+        });
+      }
       setAuthErro(null);
     } catch (error) {
       if (sequencia !== sequenciaConsulta.current) return;
@@ -380,7 +390,17 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       const nome = nomeInformado.trim().replace(/\s+/g, " ");
       if (nome.length < 3) throw new Error("Informe seu nome completo.");
       if (!authUserId) throw new Error("Entre na sua conta para confirmar o nome do certificado.");
+      if (!authPronto) throw new Error("Aguarde a validação das suas matrículas.");
+      if (authErro) throw new Error("Não foi possível validar suas matrículas. Tente novamente.");
       if (nomeConfirmado) throw new Error("A correção do nome deve ser solicitada ao suporte.");
+      if (
+        nomeTravado ||
+        Object.values(matriculasPagas).some((matricula) => matricula.nome_certificado?.trim())
+      ) {
+        throw new Error(
+          "Seu nome já está vinculado a uma matrícula. Solicite a correção ao suporte.",
+        );
+      }
 
       const { data, error } = await getSupabaseClient().auth.updateUser({
         data: {
@@ -400,42 +420,51 @@ export function PortalProvider({ children }: { children: ReactNode }) {
         aluno: { nome, email: data.user.email ?? authEmail ?? "" },
       }));
     },
-    [authEmail, authUserId, nomeConfirmado],
+    [authEmail, authErro, authPronto, authUserId, matriculasPagas, nomeConfirmado, nomeTravado],
   );
 
   const travarNomeCertificado = useCallback(
-    async (nomeInformado: string) => {
+    async (cursoId: string, nomeInformado: string) => {
       const nome = nomeInformado.trim().replace(/\s+/g, " ");
       if (nome.length < 3) throw new Error("Informe seu nome completo.");
       if (!authUserId) throw new Error("Entre na sua conta para travar o nome do certificado.");
       if (!nomeConfirmado) throw new Error("Confirme primeiro seu nome para o certificado.");
-      if (nomeTravado) throw new Error("O nome do certificado já está travado.");
-
-      const { data, error } = await getSupabaseClient().auth.updateUser({
-        data: {
-          full_name: nome,
-          nome_certificado: nome,
-          nome_confirmado: true,
-          nome_travado: true,
-        },
+      const body = await requisicaoAutenticada("/api/aluno/certificado/nome", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ curso_id: cursoId, nome }),
       });
-      if (error) throw error;
-      if (!data.user) throw new Error("O Supabase não confirmou o travamento do nome.");
+      if (
+        !ehObjeto(body) ||
+        body["travado"] !== true ||
+        typeof body["nome_certificado"] !== "string"
+      ) {
+        throw new Error("O servidor não confirmou o travamento do nome na matrícula.");
+      }
+      const nomeCanonico = body["nome_certificado"];
 
-      setNomeCertificado(nome);
+      setNomeCertificado(nomeCanonico);
       setNomeConfirmado(true);
       setNomeTravado(true);
-      setAuthEmail(data.user.email ?? authEmail);
       setDados((atual) => ({
         ...atual,
-        aluno: { nome, email: data.user.email ?? authEmail ?? "" },
+        aluno: { nome: nomeCanonico, email: authEmail ?? atual.aluno?.email ?? "" },
       }));
+      setMatriculasPagas((atuais) => {
+        const matricula = atuais[cursoId];
+        return matricula
+          ? {
+              ...atuais,
+              [cursoId]: { ...matricula, nome_certificado: nomeCanonico },
+            }
+          : atuais;
+      });
     },
-    [authEmail, authUserId, nomeConfirmado, nomeTravado],
+    [authEmail, authUserId, nomeConfirmado],
   );
 
   const corrigirNomeCertificadoAluno = useCallback(async (email: string, nome: string) => {
-    const body = await requisicaoAdmin("/api/admin/aluno-nome", {
+    const body = await requisicaoAutenticada("/api/admin/aluno-nome", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ email: email.trim().toLowerCase(), nome: nome.trim() }),
@@ -464,19 +493,19 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     const consulta = termo.trim();
     if (!consulta) return [];
 
-    const body = await requisicaoAdmin(
+    const body = await requisicaoAutenticada(
       `/api/admin/matriculas?busca=${encodeURIComponent(consulta)}`,
     );
     return validarMatriculas(ehObjeto(body) ? body["matriculas"] : undefined);
   }, []);
 
   const listarMatriculasRecentes = useCallback(async () => {
-    const body = await requisicaoAdmin("/api/admin/matriculas");
+    const body = await requisicaoAutenticada("/api/admin/matriculas");
     return validarMatriculas(ehObjeto(body) ? body["matriculas"] : undefined);
   }, []);
 
   const liberarAcesso = useCallback(async (email: string, cursoId: string) => {
-    const body = await requisicaoAdmin("/api/admin/matriculas", {
+    const body = await requisicaoAutenticada("/api/admin/matriculas", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ email: email.trim().toLowerCase(), curso_id: cursoId }),
@@ -488,7 +517,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const revogarAcesso = useCallback(async (matriculaId: string) => {
-    const body = await requisicaoAdmin(
+    const body = await requisicaoAutenticada(
       `/api/admin/matriculas?id=${encodeURIComponent(matriculaId)}`,
       { method: "DELETE" },
     );
@@ -498,13 +527,13 @@ export function PortalProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const listarConfiguracoesPreco = useCallback(async () => {
-    const body = await requisicaoAdmin("/api/admin/cursos-config");
+    const body = await requisicaoAutenticada("/api/admin/cursos-config");
     return validarConfiguracoesPrecoAdmin(ehObjeto(body) ? body["cursos"] : undefined);
   }, []);
 
   const salvarConfiguracaoPreco = useCallback(
     async (cursoId: string, preco: number, gratuito: boolean) => {
-      const body = await requisicaoAdmin("/api/admin/cursos-config", {
+      const body = await requisicaoAutenticada("/api/admin/cursos-config", {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ curso_id: cursoId, preco, gratuito }),
@@ -654,6 +683,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       loginAberto,
       authUserId,
       authEmail,
+      authPronto,
       nomeCertificado,
       nomeConfirmado,
       nomeTravado,
@@ -690,6 +720,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       loginAberto,
       authUserId,
       authEmail,
+      authPronto,
       nomeCertificado,
       nomeConfirmado,
       nomeTravado,

@@ -32,13 +32,13 @@ function Certificado() {
   const {
     cursos,
     matriculas,
-    aluno,
     authUserId,
-    nomeCertificado,
     nomeTravado,
+    recibos,
     pronto,
     authErro,
     abrirLogin,
+    refrescarMatriculas,
   } = usePortal();
 
   if (!pronto)
@@ -81,7 +81,22 @@ function Certificado() {
     );
   }
 
-  if (!nomeTravado) return <ConfirmacaoFinalNomeDialog />;
+  if (!nomeTravado) return <ConfirmacaoFinalNomeDialog cursoId={curso.id} />;
+
+  const nomeMatricula = recibos[curso.id]?.nome_certificado?.trim();
+  if (!nomeMatricula) {
+    return (
+      <div className="mx-auto max-w-xl px-4 py-20 text-center">
+        <h1 className="text-3xl font-semibold">Sincronizando o nome do certificado</h1>
+        <p role="status" className="mt-2 text-muted-foreground">
+          {authErro ?? "O certificado será exibido assim que o nome estiver vinculado à matrícula."}
+        </p>
+        <Button className="mt-6" onClick={() => void refrescarMatriculas()}>
+          <i className="fa-solid fa-rotate" aria-hidden="true" /> Tentar novamente
+        </Button>
+      </div>
+    );
+  }
 
   const conclusaoEm = matricula.concluidoEm ?? matricula.matriculadoEm;
   const emitidoEm = new Intl.DateTimeFormat("pt-BR", {
@@ -105,7 +120,7 @@ function Certificado() {
       </div>
 
       <CertificadoInstitucional
-        nomeAluno={nomeCertificado || aluno?.nome || "Nome não informado"}
+        nomeAluno={nomeMatricula}
         curso={curso.titulo}
         cargaHoraria={curso.cargaHoraria}
         emitidoEm={emitidoEm}

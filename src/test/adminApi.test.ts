@@ -17,6 +17,7 @@ function criarAdminFake(
   usuarios: Array<{ id: string; email: string }> = [
     { id: "student-1", email: "student@example.com" },
   ],
+  userMetadata: Record<string, unknown> = {},
 ) {
   let revoking = false;
   const query = {
@@ -26,6 +27,7 @@ function criarAdminFake(
     ilike: vi.fn(),
     order: vi.fn(),
     limit: vi.fn(),
+    is: vi.fn(),
     update: vi.fn(),
     upsert: vi.fn(),
     then: (
@@ -43,6 +45,7 @@ function criarAdminFake(
   query.ilike.mockReturnValue(query);
   query.order.mockReturnValue(query);
   query.limit.mockReturnValue(query);
+  query.is.mockReturnValue(query);
   query.update.mockImplementation(() => {
     revoking = true;
     return query;
@@ -56,6 +59,19 @@ function criarAdminFake(
         error: null,
       })),
       admin: {
+        getUserById: vi.fn().mockResolvedValue({
+          data: {
+            user: {
+              id: "user-1",
+              email: "student@example.com",
+              user_metadata: userMetadata,
+            },
+          },
+          error: null,
+        }),
+        updateUserById: vi
+          .fn()
+          .mockResolvedValue({ data: { user: { id: "user-1" } }, error: null }),
         listUsers: vi.fn().mockResolvedValue({
           data: { users: usuarios },
           error: null,
@@ -135,7 +151,7 @@ describe("API administrativa de matrículas", () => {
       )
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: "student-1" }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    criarAdminFake();
+    const { admin, query } = criarAdminFake();
 
     try {
       const result = await handleAdminApi(
@@ -185,6 +201,8 @@ describe("API administrativa de matrículas", () => {
           nome_travado: true,
         },
       });
+      expect(query.update).toHaveBeenCalledWith({ nome_certificado: "Maria da Silva Santos" });
+      expect(admin.auth.admin.updateUserById).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -406,6 +424,92 @@ describe("API administrativa de matrículas", () => {
     expect(admin.from).toHaveBeenCalledWith("matriculas");
     expect(admin.from("matriculas").update).toHaveBeenCalledWith(
       expect.objectContaining({ status: "revogado" }),
+    );
+  });
+
+  it("devolve as matrículas do próprio usuário com o nome persistido", async () => {
+    const nomePersistido = "Maria da Silva Santos";
+    const { admin, query } = criarAdminFake([
+      {
+        id: "matricula-1",
+        user_id: "user-1",
+        user_email: "student@example.com",
+        curso_id: "excel-do-zero",
+        status: "pago",
+        valor: 48.5,
+        mp_payment_id: "mp-123",
+        updated_at: "2025-01-01T12:00:00.000Z",
+        nome_certificado: nomePersistido,
+      },
+    ]);
+
+    const result = await handleAdminApi(
+      new Request("https://cursos.example/api/aluno/matriculas", {
+        headers: { authorization: "Bearer valid-user-token" },
+      }),
+      {},
+    );
+
+    expect(result?.status).toBe(200);
+    expect(await result?.json()).toEqual({
+      matriculas: [expect.objectContaining({ nome_certificado: nomePersistido })],
+    });
+    expect(admin.from).toHaveBeenCalledWith("matriculas");
+    expect(query.eq).toHaveBeenCalledWith("user_id", "user-1");
+    expect(admin.auth.admin.getUserById).not.toHaveBeenCalled();
+  });
+
+  it("grava o nome final na matrícula e sincroniza os metadados do aluno", async () => {
+    const { admin, query } = criarAdminFake(
+      [
+        {
+          id: "matricula-1",
+          user_id: "user-1",
+          user_email: "student@example.com",
+          curso_id: "excel-do-zero",
+          status: "pago",
+          valor: 48.5,
+          mp_payment_id: "mp-123",
+          updated_at: "2025-01-01T12:00:00.000Z",
+          nome_certificado: null,
+        },
+      ],
+      undefined,
+      { nome_confirmado: true, nome_certificado: "Maria da Silva Santos" },
+    );
+
+    const result = await handleAdminApi(
+      new Request("https://cursos.example/api/aluno/certificado/nome", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer valid-user-token",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          curso_id: "excel-do-zero",
+          nome: "  Maria   da Silva Santos  ",
+        }),
+      }),
+      {},
+    );
+
+    expect(result?.status).toBe(200);
+    expect(await result?.json()).toEqual({
+      travado: true,
+      nome_certificado: "Maria da Silva Santos",
+    });
+    expect(query.update).toHaveBeenCalledWith({
+      nome_certificado: "Maria da Silva Santos",
+    });
+    expect(admin.auth.admin.updateUserById).toHaveBeenCalledWith(
+      "user-1",
+      expect.objectContaining({
+        user_metadata: expect.objectContaining({
+          nome_certificado: "Maria da Silva Santos",
+          nome_confirmado: true,
+          nome_travado: true,
+        }),
+      }),
     );
   });
 });
