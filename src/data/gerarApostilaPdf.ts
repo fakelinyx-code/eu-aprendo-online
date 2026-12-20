@@ -3,8 +3,13 @@ import { jsPDF } from "jspdf";
 import type { Aula, Curso, Etapa, Questao } from "./types";
 
 const AZUL_MARINHO = [9, 36, 75] as const;
-const DOURADO = [184, 134, 11] as const;
+const DOURADO = [197, 155, 39] as const;
 const MARGEM = 18;
+
+export interface OpcoesApostilaPdf {
+  aluno?: { nome: string; email: string };
+  incluirGabarito?: boolean;
+}
 
 function textoSemMarkdown(texto: string): string {
   return texto
@@ -19,21 +24,45 @@ function letraDaAlternativa(indice: number): string {
   return String.fromCharCode(65 + indice);
 }
 
-export function gerarApostilaPdf(curso: Curso): jsPDF {
+export function gerarApostilaPdf(curso: Curso, opcoes: OpcoesApostilaPdf = {}): jsPDF {
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
   const largura = doc.internal.pageSize.getWidth();
   const altura = doc.internal.pageSize.getHeight();
   const larguraTexto = largura - MARGEM * 2;
+  const nomeLicenciado = opcoes.aluno?.nome.trim() || "Aluno";
+  const emailLicenciado = opcoes.aluno?.email.trim() || "acesso licenciado";
   let y = 20;
+
+  function desenharMarcaDagua() {
+    doc.setGState(doc.GState({ opacity: 0.08 }));
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(27);
+    doc.setTextColor(...AZUL_MARINHO);
+    doc.text("EuAprendoOnline • EAO", largura / 2, altura / 2, {
+      align: "center",
+      angle: 45,
+    });
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(9);
+    doc.text(`${nomeLicenciado} · ${emailLicenciado}`, largura / 2, altura / 2 + 8, {
+      align: "center",
+      angle: 45,
+    });
+    doc.setGState(doc.GState({ opacity: 1 }));
+  }
 
   function iniciarPaginaDeConteudo() {
     doc.addPage();
-    doc.setFillColor(...AZUL_MARINHO);
-    doc.rect(0, 0, largura, 13, "F");
+    desenharMarcaDagua();
     doc.setFont("helvetica", "bold");
     doc.setFontSize(8);
-    doc.setTextColor(255, 255, 255);
-    doc.text("EUAPRENDOONLINE · APOSTILA DIDÁTICA", MARGEM, 8.5);
+    doc.setTextColor(...AZUL_MARINHO);
+    doc.text(`EuAprendoOnline (EAO) | ${curso.titulo}`, MARGEM, 9, {
+      maxWidth: larguraTexto,
+    });
+    doc.setDrawColor(...DOURADO);
+    doc.setLineWidth(0.35);
+    doc.line(MARGEM, 14, largura - MARGEM, 14);
     doc.setTextColor(35, 45, 58);
     y = 22;
   }
@@ -93,19 +122,11 @@ export function gerarApostilaPdf(curso: Curso): jsPDF {
     }
   }
 
-  function adicionarQuestao(questao: Questao, indice: number, comGabarito: boolean) {
+  function adicionarQuestao(questao: Questao, indice: number) {
     adicionarTexto(`${indice + 1}. ${questao.pergunta}`, 10, "bold");
     questao.opcoes.forEach((opcao, opcaoIndice) => {
       adicionarTexto(`${letraDaAlternativa(opcaoIndice)}) ${opcao}`, 9, "normal", 4);
     });
-    if (comGabarito) {
-      adicionarTexto(
-        `Resposta correta: ${letraDaAlternativa(questao.correta)}. ${questao.opcoes[questao.correta] ?? ""}`,
-        9,
-        "italic",
-        4,
-      );
-    }
     y += 2;
   }
 
@@ -117,13 +138,6 @@ export function gerarApostilaPdf(curso: Curso): jsPDF {
     exercicio.opcoes.forEach((opcao, indice) => {
       adicionarTexto(`${letraDaAlternativa(indice)}) ${opcao}`, 9, "normal", 4);
     });
-    adicionarTexto(
-      `Resposta correta: ${letraDaAlternativa(exercicio.correta)}. ${exercicio.opcoes[exercicio.correta] ?? ""}`,
-      9,
-      "italic",
-      4,
-    );
-    if (exercicio.explicacao) adicionarTexto(`Explicação: ${exercicio.explicacao}`, 9);
   }
 
   function adicionarEtapa(etapa: Etapa, indice: number) {
@@ -136,27 +150,68 @@ export function gerarApostilaPdf(curso: Curso): jsPDF {
     }
 
     etapa.questoes.forEach((questao, questaoIndice) => {
-      adicionarQuestao(questao, questaoIndice, true);
+      adicionarQuestao(questao, questaoIndice);
     });
   }
 
-  doc.setFillColor(...AZUL_MARINHO);
-  doc.rect(0, 0, largura, 78, "F");
-  doc.setFillColor(...DOURADO);
-  doc.rect(0, 78, largura, 3, "F");
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(12);
-  doc.setTextColor(230, 194, 102);
-  doc.text("EAO · EUAPRENDOONLINE", MARGEM, 22);
-  doc.setFontSize(25);
-  doc.setTextColor(255, 255, 255);
-  const tituloCapa = doc.splitTextToSize(curso.titulo, larguraTexto);
-  doc.text(tituloCapa, MARGEM, 42);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(11);
-  doc.text("APOSTILA PROFISSIONAL", MARGEM, 67);
+  function adicionarGabaritoOficial() {
+    iniciarPaginaDeConteudo();
+    adicionarTitulo("Gabarito Oficial — Acesso restrito ao administrador", 1);
+    let numeroQuestao = 0;
+    for (const etapa of curso.grade) {
+      if (etapa.tipo === "aula" && etapa.exercicio) {
+        numeroQuestao += 1;
+        const exercicio = etapa.exercicio;
+        adicionarTexto(`${numeroQuestao}. ${etapa.titulo}`, 10, "bold");
+        adicionarTexto(
+          `Resposta: ${letraDaAlternativa(exercicio.correta)}. ${exercicio.opcoes[exercicio.correta] ?? ""}`,
+          9,
+          "normal",
+          4,
+        );
+        if (exercicio.explicacao) adicionarTexto(`Justificativa: ${exercicio.explicacao}`, 9);
+      } else if (etapa.tipo === "prova") {
+        adicionarTitulo(etapa.titulo, 2);
+        etapa.questoes.forEach((questao) => {
+          numeroQuestao += 1;
+          adicionarTexto(
+            `${numeroQuestao}. ${letraDaAlternativa(questao.correta)}. ${questao.opcoes[questao.correta] ?? ""}`,
+            9,
+            "normal",
+          );
+        });
+      }
+    }
+  }
 
-  y = 99;
+  desenharMarcaDagua();
+  doc.setFillColor(...AZUL_MARINHO);
+  doc.rect(0, 0, largura, 108, "F");
+  doc.setFillColor(...DOURADO);
+  doc.rect(0, 108, largura, 3, "F");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(15);
+  doc.setTextColor(...DOURADO);
+  doc.text("EAO — EuAprendoOnline", MARGEM, 20);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10);
+  doc.setTextColor(255, 255, 255);
+  doc.text("Material Didático Oficial • Ensino Livre a Distância", MARGEM, 30);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(23);
+  const tituloCapa = doc.splitTextToSize(curso.titulo, larguraTexto);
+  doc.text(tituloCapa, MARGEM, 51);
+  doc.setFontSize(10);
+  const detalhesY = 54 + tituloCapa.length * 10;
+  doc.text(`Categoria: ${curso.categoria}`, MARGEM, detalhesY);
+  doc.text(`Carga horária total: ${curso.cargaHoraria} horas`, MARGEM, detalhesY + 8);
+  if (opcoes.aluno) {
+    doc.text(`Material licenciado para: ${nomeLicenciado}`, MARGEM, detalhesY + 16, {
+      maxWidth: larguraTexto,
+    });
+  }
+
+  y = 125;
   adicionarTitulo("Sobre este curso", 1);
   adicionarTexto(`Carga horária: ${curso.cargaHoraria} horas`);
   adicionarTexto(`Categoria: ${curso.categoria}`);
@@ -166,15 +221,26 @@ export function gerarApostilaPdf(curso: Curso): jsPDF {
   curso.grade.forEach((etapa, indice) => {
     adicionarEtapa(etapa, indice);
   });
+  if (opcoes.incluirGabarito) adicionarGabaritoOficial();
 
   const totalPaginas = doc.getNumberOfPages();
   for (let pagina = 1; pagina <= totalPaginas; pagina += 1) {
     doc.setPage(pagina);
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
-    doc.setTextColor(100, 108, 118);
-    doc.text("EuAprendoOnline · Material educacional", MARGEM, altura - 9);
-    doc.text(`${pagina} / ${totalPaginas}`, largura - MARGEM, altura - 9, { align: "right" });
+    doc.setDrawColor(...DOURADO);
+    doc.setLineWidth(0.25);
+    doc.line(MARGEM, altura - 15, largura - MARGEM, altura - 15);
+    doc.setFontSize(7);
+    doc.setTextColor(...AZUL_MARINHO);
+    doc.text(
+      "© EuAprendoOnline — Material de uso exclusivo do aluno matriculado",
+      MARGEM,
+      altura - 9,
+      { maxWidth: larguraTexto - 32 },
+    );
+    doc.text(`${pagina} de ${totalPaginas}`, largura - MARGEM, altura - 9, {
+      align: "right",
+    });
   }
 
   return doc;

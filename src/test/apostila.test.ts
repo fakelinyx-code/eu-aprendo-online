@@ -58,15 +58,18 @@ describe("Apostilas do catálogo", () => {
     expect(marmita && montarConteudoApostila(marmita)?.aulas.length).toBeGreaterThanOrEqual(14);
   });
 
-  it("gera um PDF vetorial completo com tamanho superior a 1 KB", () => {
+  it("gera o PDF institucional e reserva o gabarito para a versão administrativa", () => {
     const curso = catalogoInicial().find((item) => item.id === "excel-do-zero");
     if (!curso) throw new Error("Curso de teste ausente do catálogo.");
 
-    const documento = gerarApostilaPdf(curso);
-    const buffer = documento.output("arraybuffer");
+    const aluno = { nome: "Ana da Silva", email: "ana@example.com" };
+    const documentoAluno = gerarApostilaPdf(curso, { aluno });
+    const bufferAluno = documentoAluno.output("arraybuffer");
+    const documentoAdmin = gerarApostilaPdf(curso, { aluno, incluirGabarito: true });
 
-    expect(buffer.byteLength).toBeGreaterThan(1024);
-    expect(documento.getNumberOfPages()).toBeGreaterThanOrEqual(curso.grade.length + 1);
+    expect(bufferAluno.byteLength).toBeGreaterThan(1024);
+    expect(documentoAluno.getNumberOfPages()).toBeGreaterThanOrEqual(curso.grade.length + 1);
+    expect(documentoAdmin.getNumberOfPages()).toBeGreaterThan(documentoAluno.getNumberOfPages());
   });
 
   it("migra a flag de apostila para cursos já salvos no navegador", () => {

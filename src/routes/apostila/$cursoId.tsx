@@ -200,7 +200,17 @@ function Documento({ curso }: { curso: Curso }) {
 
 function ApostilaDoCurso() {
   const { cursoId } = Route.useParams();
-  const { cursos, matriculas, authUserId, authEmail, pronto, authErro, abrirLogin } = usePortal();
+  const {
+    cursos,
+    matriculas,
+    aluno,
+    authUserId,
+    authEmail,
+    nomeCertificado,
+    pronto,
+    authErro,
+    abrirLogin,
+  } = usePortal();
   const [baixando, setBaixando] = useState(false);
   const [erroPdf, setErroPdf] = useState("");
   const curso = cursos.find((item) => item.id === cursoId);
@@ -214,7 +224,13 @@ function ApostilaDoCurso() {
     setErroPdf("");
     try {
       const { gerarApostilaPdf } = await import("@/data/gerarApostilaPdf");
-      const documento = gerarApostilaPdf(curso);
+      const documento = gerarApostilaPdf(curso, {
+        aluno: {
+          nome: nomeCertificado.trim() || aluno?.nome.trim() || "Aluno",
+          email: authEmail ?? aluno?.email ?? "",
+        },
+        incluirGabarito: administrador,
+      });
       const buffer = documento.output("arraybuffer");
       if (buffer.byteLength <= 1024) {
         throw new Error("O PDF gerado está incompleto. Tente novamente.");
