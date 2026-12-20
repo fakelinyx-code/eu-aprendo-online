@@ -118,6 +118,7 @@ export function LoginDialog() {
         { nome: nomePerfil, email: data.user.email ?? emailLimpo },
         data.user.id,
         metadata["nome_confirmado"] === true,
+        metadata["nome_travado"] === true,
       );
       toast.success(`Olá, ${nomePerfil.split(" ")[0] ?? nomePerfil}! E-mail confirmado.`);
       fecharLogin();

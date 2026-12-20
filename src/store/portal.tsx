@@ -34,13 +34,15 @@ interface Portal extends DadosPortal {
   authEmail: string | null;
   nomeCertificado: string;
   nomeConfirmado: boolean;
+  nomeTravado: boolean;
   authErro: string | null;
   configuracaoPrecosErro: string | null;
   recibos: Record<string, MatriculaPagamento>;
   abrirLogin: () => void;
   fecharLogin: () => void;
-  salvarAluno: (aluno: Aluno, userId: string, confirmado?: boolean) => void;
+  salvarAluno: (aluno: Aluno, userId: string, confirmado?: boolean, travado?: boolean) => void;
   confirmarNomeCertificado: (nome: string) => Promise<void>;
+  travarNomeCertificado: (nome: string) => Promise<void>;
   corrigirNomeCertificadoAluno: (email: string, nome: string) => Promise<void>;
   sairDoAluno: () => Promise<void>;
   refrescarMatriculas: () => Promise<void>;
@@ -183,6 +185,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
   const [authEmail, setAuthEmail] = useState<string | null>(null);
   const [nomeCertificado, setNomeCertificado] = useState("");
   const [nomeConfirmado, setNomeConfirmado] = useState(false);
+  const [nomeTravado, setNomeTravado] = useState(false);
   const [authErro, setAuthErro] = useState<string | null>(null);
   const [configuracaoPrecosErro, setConfiguracaoPrecosErro] = useState<string | null>(null);
   const [configuracoesPrecos, setConfiguracoesPrecos] = useState<
@@ -248,6 +251,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
     setDados((d) => ({ ...d, aluno: null, matriculas: {} }));
     setNomeCertificado("");
     setNomeConfirmado(false);
+    setNomeTravado(false);
   }, []);
 
   const carregarMatriculasPagas = useCallback(async (userId: string, email?: string | null) => {
@@ -281,13 +285,14 @@ export function PortalProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const salvarAluno = useCallback(
-    (aluno: Aluno, userId: string, confirmado = false) => {
+    (aluno: Aluno, userId: string, confirmado = false, travado = false) => {
       setDados((d) => ({ ...d, aluno }));
       sequenciaConsulta.current++;
       setAuthUserId(userId);
       setAuthEmail(aluno.email);
       setNomeCertificado(aluno.nome);
       setNomeConfirmado(confirmado);
+      setNomeTravado(travado);
       setMatriculasPagas({});
       setAuthPronto(false);
       setTimeout(() => void carregarMatriculasPagas(userId, aluno.email), 0);
@@ -303,6 +308,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
         setAuthEmail(null);
         setNomeCertificado("");
         setNomeConfirmado(false);
+        setNomeTravado(false);
         setMatriculasPagas({});
         setAuthErro(null);
         setAuthPronto(true);
@@ -322,6 +328,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
             : "";
       setNomeCertificado(nomeMetadata);
       setNomeConfirmado(metadata["nome_confirmado"] === true);
+      setNomeTravado(metadata["nome_travado"] === true);
       setMatriculasPagas({});
       setAuthPronto(false);
       setTimeout(() => void carregarMatriculasPagas(user.id, user.email), 0);
@@ -350,6 +357,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
           setAuthEmail(null);
           setNomeCertificado("");
           setNomeConfirmado(false);
+          setNomeTravado(false);
           setMatriculasPagas({});
           setDados((atual) => (atual.aluno ? { ...atual, aluno: null } : atual));
           setAuthErro(`Não foi possível validar sua sessão: ${mensagemErro(error)}`);
@@ -357,6 +365,7 @@ export function PortalProvider({ children }: { children: ReactNode }) {
         });
     } catch (error) {
       setDados((atual) => (atual.aluno ? { ...atual, aluno: null } : atual));
+      setNomeTravado(false);
       setAuthErro(mensagemErro(error));
       setAuthPronto(true);
     }
@@ -392,6 +401,37 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       }));
     },
     [authEmail, authUserId, nomeConfirmado],
+  );
+
+  const travarNomeCertificado = useCallback(
+    async (nomeInformado: string) => {
+      const nome = nomeInformado.trim().replace(/\s+/g, " ");
+      if (nome.length < 3) throw new Error("Informe seu nome completo.");
+      if (!authUserId) throw new Error("Entre na sua conta para travar o nome do certificado.");
+      if (!nomeConfirmado) throw new Error("Confirme primeiro seu nome para o certificado.");
+      if (nomeTravado) throw new Error("O nome do certificado já está travado.");
+
+      const { data, error } = await getSupabaseClient().auth.updateUser({
+        data: {
+          full_name: nome,
+          nome_certificado: nome,
+          nome_confirmado: true,
+          nome_travado: true,
+        },
+      });
+      if (error) throw error;
+      if (!data.user) throw new Error("O Supabase não confirmou o travamento do nome.");
+
+      setNomeCertificado(nome);
+      setNomeConfirmado(true);
+      setNomeTravado(true);
+      setAuthEmail(data.user.email ?? authEmail);
+      setDados((atual) => ({
+        ...atual,
+        aluno: { nome, email: data.user.email ?? authEmail ?? "" },
+      }));
+    },
+    [authEmail, authUserId, nomeConfirmado, nomeTravado],
   );
 
   const corrigirNomeCertificadoAluno = useCallback(async (email: string, nome: string) => {
@@ -616,12 +656,14 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       authEmail,
       nomeCertificado,
       nomeConfirmado,
+      nomeTravado,
       authErro,
       configuracaoPrecosErro,
       abrirLogin,
       fecharLogin,
       salvarAluno,
       confirmarNomeCertificado,
+      travarNomeCertificado,
       corrigirNomeCertificadoAluno,
       sairDoAluno,
       refrescarMatriculas,
@@ -650,12 +692,14 @@ export function PortalProvider({ children }: { children: ReactNode }) {
       authEmail,
       nomeCertificado,
       nomeConfirmado,
+      nomeTravado,
       authErro,
       configuracaoPrecosErro,
       abrirLogin,
       fecharLogin,
       salvarAluno,
       confirmarNomeCertificado,
+      travarNomeCertificado,
       corrigirNomeCertificadoAluno,
       sairDoAluno,
       refrescarMatriculas,

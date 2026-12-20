@@ -410,6 +410,7 @@ async function corrigirNomeCertificado(request: Request, runtimeEnv: unknown): P
             full_name: nome,
             nome_certificado: nome,
             nome_confirmado: true,
+            nome_travado: true,
           },
         }),
       },

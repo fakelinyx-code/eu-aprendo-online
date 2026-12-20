@@ -1,5 +1,6 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
 
+import { ConfirmacaoFinalNomeDialog } from "@/components/ConfirmacaoFinalNomeDialog";
 import { CertificadoInstitucional } from "@/components/CertificadoInstitucional";
 import { Button } from "@/components/ui/button";
 import { gerarCodigoAutenticidadeCertificado } from "@/data/certificado";
@@ -28,7 +29,17 @@ export const Route = createFileRoute("/certificado/$cursoId")({
 
 function Certificado() {
   const { cursoId } = Route.useParams();
-  const { cursos, matriculas, aluno, authUserId, nomeCertificado, pronto, authErro } = usePortal();
+  const {
+    cursos,
+    matriculas,
+    aluno,
+    authUserId,
+    nomeCertificado,
+    nomeTravado,
+    pronto,
+    authErro,
+    abrirLogin,
+  } = usePortal();
 
   if (!pronto)
     return (
@@ -55,6 +66,22 @@ function Certificado() {
       </div>
     );
   }
+
+  if (!authUserId) {
+    return (
+      <div className="mx-auto max-w-xl px-4 py-20 text-center">
+        <h1 className="text-3xl font-semibold">Entre para emitir seu certificado</h1>
+        <p className="mt-2 text-muted-foreground">
+          A confirmação final do nome precisa ser salva na sua conta.
+        </p>
+        <Button className="mt-6" onClick={abrirLogin}>
+          <i className="fa-solid fa-right-to-bracket" aria-hidden="true" /> Entrar ou cadastrar
+        </Button>
+      </div>
+    );
+  }
+
+  if (!nomeTravado) return <ConfirmacaoFinalNomeDialog />;
 
   const conclusaoEm = matricula.concluidoEm ?? matricula.matriculadoEm;
   const emitidoEm = new Intl.DateTimeFormat("pt-BR", {

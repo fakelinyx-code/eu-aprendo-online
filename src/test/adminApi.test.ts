@@ -182,6 +182,7 @@ describe("API administrativa de matrículas", () => {
           full_name: "Maria da Silva Santos",
           nome_certificado: "Maria da Silva Santos",
           nome_confirmado: true,
+          nome_travado: true,
         },
       });
     } finally {
