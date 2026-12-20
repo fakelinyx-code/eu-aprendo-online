@@ -1,5 +1,5 @@
 .certificado-pagina {
-  padding: 1.5rem 1rem 3rem;
+  padding: 3rem 1rem 4rem;
 }
 
 .certificado-folha {
@@ -19,7 +19,10 @@
 }
 
 .certificado-moldura-externa,
-.certificado-moldura-interna {
+.certificado-moldura-interna,
+.certificado-ondas,
+.certificado-ornamento-borda,
+.certificado-medalha {
   position: absolute;
   z-index: 1;
   pointer-events: none;
@@ -37,23 +40,17 @@
 }
 
 .certificado-ondas {
-  position: absolute;
-  z-index: 0;
   inset: 0;
   width: 100%;
   height: 100%;
   opacity: 0.88;
-  pointer-events: none;
 }
 
 .certificado-ornamento-borda {
-  position: absolute;
-  z-index: 3;
   left: 50%;
   width: min(45%, 430px);
   height: auto;
   transform: translateX(-50%);
-  pointer-events: none;
 }
 
 .certificado-ornamento-superior {
@@ -66,8 +63,6 @@
 }
 
 .certificado-medalha {
-  position: absolute;
-  z-index: 3;
   top: 5.5%;
   left: 5.5%;
   width: 10%;
@@ -77,8 +72,8 @@
 
 .certificado-conteudo {
   position: absolute;
-  z-index: 2;
-  inset: 5.5% 10% 5%;
+  z-index: 10;
+  inset: 5.5% 10% 11%;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -91,11 +86,10 @@
   width: 156px;
   height: auto;
   flex: 0 0 auto;
-  margin-top: -6px;
 }
 
 .certificado-titulo {
-  margin: -4px 0 0;
+  margin: 0;
   color: #09244b;
   font-family: "Playfair Display", Georgia, serif;
   font-size: clamp(2rem, 3.2vw, 2.8rem);
@@ -114,11 +108,11 @@
 
 .certificado-nome {
   max-width: 100%;
-  margin: -4px 0 -7px;
+  margin: 0;
   overflow-wrap: anywhere;
   color: #9a8442;
   font-family: "Great Vibes", "Brush Script MT", cursive;
-  font-size: clamp(2.4rem, 4.2vw, 3.5rem);
+  font-size: clamp(1.8rem, 3.2vw, 2.75rem);
   line-height: 1.12;
 }
 
@@ -197,11 +191,11 @@
 
 @media (max-width: 700px) {
   .certificado-pagina {
-    padding: 1rem 0.5rem 2rem;
+    padding: 2rem 0.5rem 3rem;
   }
 
   .certificado-folha {
-    min-height: 680px;
+    min-height: 760px;
     aspect-ratio: auto;
   }
 
@@ -215,7 +209,7 @@
   }
 
   .certificado-conteudo {
-    inset: 5% 8% 5%;
+    inset: 5% 8% 10%;
     gap: 1rem;
     justify-content: center;
   }
@@ -296,12 +290,11 @@
   }
 
   .certificado-conteudo {
-    inset: 5% 10% 5%;
+    inset: 5% 10% 12%;
   }
 
   .certificado-emblema {
     width: 42mm;
-    margin-top: -2mm;
   }
 
   .certificado-titulo {
@@ -313,7 +306,7 @@
   }
 
   .certificado-nome {
-    font-size: 37pt;
+    font-size: 34pt;
   }
 
   .certificado-arabesco-nome {

@@ -128,21 +128,21 @@ function OndasDouradas() {
         strokeOpacity=".65"
         strokeWidth="2"
       />
-      <path d="M0 638c132 124 220 166 345 177 113 10 200 65 278 175H0Z" fill="url(#ondas-ouro)" />
+      <path d="M0 760c95 80 165 105 252 113 68 6 115 38 160 117H0Z" fill="url(#ondas-ouro)" />
       <path
-        d="M0 708c111 88 192 121 306 132 94 9 164 47 240 124M0 769c93 64 163 89 260 98 77 7 137 30 205 79M0 838c72 39 135 54 215 61 66 6 115 18 174 49"
+        d="M0 790c82 65 145 91 228 100 59 6 101 31 145 91M0 840c70 48 124 67 194 74 53 5 92 20 137 54M0 888c55 30 101 42 160 47 46 4 80 13 121 34"
         fill="none"
         stroke="#b8860b"
         strokeOpacity=".65"
         strokeWidth="2"
       />
       <path
-        d="M1120 22h280v292c-69-81-138-112-235-126-40-6-75-18-108-38V22ZM0 684c100 78 184 112 300 123 89 9 151 43 219 113H0V684Z"
+        d="M1120 22h280v292c-69-81-138-112-235-126-40-6-75-18-108-38V22ZM0 780c78 62 143 88 225 96 62 6 103 31 147 92H0V780Z"
         fill="url(#textura-pontilhada)"
         opacity=".8"
       />
       <ellipse cx="1240" cy="130" rx="230" ry="170" fill="url(#pontos-ouro)" />
-      <ellipse cx="175" cy="845" rx="250" ry="150" fill="url(#pontos-ouro)" />
+      <ellipse cx="135" cy="920" rx="185" ry="82" fill="url(#pontos-ouro)" />
       <g fill="none" stroke="#c59b27" strokeOpacity=".72" strokeWidth="2">
         <path d="M1320 22c-45 82-105 121-193 142M1372 53c-35 88-90 143-173 178M82 900c81-31 139-87 176-171M30 951c103-28 181-91 235-183" />
       </g>
